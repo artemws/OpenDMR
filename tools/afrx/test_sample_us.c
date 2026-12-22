@@ -17,13 +17,13 @@ void vTaskDelay(const TickType_t t) { (void)t; }
 TickType_t xTaskGetTickCount(void) { return 0; }
 uint32_t systime_get_us(void) { return 0; }
 int afrec_read(int16_t out[256], bool *half_end) { (void)out; (void)half_end; return 0; }
-bool afrec_start(uint32_t bw) { (void)bw; return true; }
+bool afrec_start(uint32_t bw, bool parts) { (void)bw; (void)parts; return true; }
 void afrec_stop(void) {}
 bool afrec_half_switched(void) { return false; }
 volatile uint32_t afrec_half_us;
 void modem_set_mod_scale(uint32_t scale) { (void)scale; }
 void overlay_claim(int which) { (void)which; }
-void overlay_release(int which) { (void)which; }
+void overlay_release(void) {}
 int p25_phy_tx_begin(bool low_power) { (void)low_power; return -1; }
 int p25_phy_tx_begin_at(bool low_power, uint32_t at) { (void)low_power; (void)at; return -1; }
 void p25_phy_tx_end(void) {}
