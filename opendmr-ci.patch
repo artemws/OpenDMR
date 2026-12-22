@@ -1,6 +1,6 @@
 diff -ruN a/.github/workflows/build.yml b/.github/workflows/build.yml
 --- a/.github/workflows/build.yml	1970-01-01 00:00:00.000000000 +0000
-+++ b/.github/workflows/build.yml	2026-12-22 02:34:30.737864377 +0000
++++ b/.github/workflows/build.yml	2026-12-22 02:37:43.603810720 +0000
 @@ -0,0 +1,137 @@
 +# Builds the firmware with the repository's own toolchain (README "Building": GCC 13.3.0 csky-elfabiv2 from
 +# tools/toolchain/build.sh), runs the host tests, and attaches the images to a release when a tag v* is pushed.
@@ -76,7 +76,7 @@ diff -ruN a/.github/workflows/build.yml b/.github/workflows/build.yml
 +        if: steps.toolchain.outputs.cache-hit != 'true'
 +        run: |
 +          sudo apt-get install -y --no-install-recommends build-essential texinfo bison flex libgmp-dev libmpfr-dev libmpc-dev wget xz-utils
-+          tools/toolchain/build.sh
++          bash tools/toolchain/build.sh
 +
 +      - name: Save the toolchain
 +        if: steps.toolchain.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
