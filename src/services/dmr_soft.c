@@ -490,7 +490,8 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             p25_ev_log(42, (uint16_t)ts); // the delay log (p25_radio.c): a voice LC header received
             call_lc(ts, lc);
         } else if ((dt == DMR_DT_PI_HEADER) && dmr_bptc196(b->bits, lc) &&
-                   lc_crc_ok(lc, 0x6969)) { // PI header CRC mask (PI_CRC_MASK in hr_c7000.c)
+                   (((settingsUsbMode != USB_MODE_HOTSPOT) && settingsIsOptionBitSet(BIT_DMR_CRC_IGNORED)) ||
+                    dmr_crc_ccitt_check(lc, 0x6969))) { // PI: CRC-CCITT over 10 octets, mask 0x6969 (PI_CRC_MASK)
             if (playing == ts) {
                 dmrEpRxPiHeader(lc); // EP: alg / key id / MI of the played call, between its LC header and burst A
             }
