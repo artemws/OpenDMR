@@ -145,8 +145,16 @@ void dmrEpStatsClear(void)
     memset((void *)&stats, 0, sizeof(stats));
 }
 
-void dmrEpNoteData(uint8_t data_type, bool crc_ok)
+void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi)
 {
+    stats.rx_ints++;
+    if (emb_pi) {
+        stats.rx_emb_pi++;
+    }
+    if (!is_data) {
+        stats.rx_voice++;
+        return;
+    }
     if (data_type < 16) {
         if (crc_ok) {
             stats.data_ok[data_type]++;

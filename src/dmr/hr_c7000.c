@@ -830,6 +830,7 @@ static inline void hrc7000SysReceivedDataInt(void)
 	rxPrivacyIndicator = (uint8_t)(reg51 >> 17) & 0x01;
 
 	rxSyncType = (uint8_t)(reg51 >> 2) & 0x03;
+	dmrEpNoteRx(rxSyncClass == SYNC_CLASS_DATA, rxDataType, hrc7000CrcIsValid(), rxPrivacyIndicator != 0); // counters only: before our filters
 
 	if (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO) == 0)
 	{
@@ -1092,10 +1093,6 @@ static inline void hrc7000SysReceivedDataInt(void)
 	{
 		// DMR Enhanced Privacy: the voice LC header says if the call is encrypted, the PI header (data type 0, its CRC
 		// with PI_CRC_MASK by the chip) which key and the MI: docs/dmr-ep.md
-		if (rxSyncClass == SYNC_CLASS_DATA)
-		{
-			dmrEpNoteData(rxDataType, hrc7000CrcIsValid());
-		}
 		if ((rxSyncClass == SYNC_CLASS_DATA) && hrc7000CrcIsValid() && ((rxDataType == 0) || (rxDataType == 1)))
 		{
 			uint8_t ram[LC_DATA_LENGTH];

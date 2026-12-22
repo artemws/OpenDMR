@@ -141,6 +141,9 @@ static void state_ep(cli_out_t *out)
     cli_put(out, "ep_call_alg", "%u", (unsigned)alg);
     cli_put(out, "ep_call_key_id", "%u", (unsigned)key_id);
     cli_put(out, "ep_call_mi", "%08lX", (unsigned long)mi);
+    cli_put(out, "ep_rx_ints", "%lu", (unsigned long)s->rx_ints);
+    cli_put(out, "ep_rx_voice", "%lu", (unsigned long)s->rx_voice);
+    cli_put(out, "ep_rx_emb_pi_bit", "%lu", (unsigned long)s->rx_emb_pi);
     cli_put(out, "ep_encrypted_calls", "%lu", (unsigned long)s->encrypted_calls);
     cli_put(out, "ep_lc_count", "%lu", (unsigned long)s->lc_count);
     cli_put(out, "ep_lc_last", "flco=%02X fid=%02X so=%02X", (unsigned)s->lc_last[0], (unsigned)s->lc_last[1],

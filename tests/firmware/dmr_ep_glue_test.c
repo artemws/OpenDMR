@@ -305,10 +305,12 @@ int main(void)
         dmrEpRxReset();
         send_pi(DMR_EP_ARC4, 77, 1); // no such key
         CHECK(!dmrEpRxBurst(copy, 1) && st->pi_no_key == 1 && st->bursts_muted == 1);
-        dmrEpNoteData(0, true);
-        dmrEpNoteData(0, false);
-        dmrEpNoteData(1, true);
+        dmrEpNoteRx(true, 0, true, false);
+        dmrEpNoteRx(true, 0, false, true);
+        dmrEpNoteRx(true, 1, true, false);
+        dmrEpNoteRx(false, 0, true, true);
         CHECK(st->data_ok[0] == 1 && st->data_bad[0] == 1 && st->data_ok[1] == 1);
+        CHECK(st->rx_ints == 4 && st->rx_voice == 1 && st->rx_emb_pi == 2);
         dmrEpStatsClear();
         CHECK(st->pi_count == 0 && st->data_ok[0] == 0 && st->bursts_muted == 0);
     }

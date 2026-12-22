@@ -55,14 +55,18 @@ typedef struct {
     uint8_t pi_last[10];          // the last PI header's 10 bytes, as the chip gave them
     uint32_t bursts_decrypted;
     uint32_t bursts_muted;        // of an encrypted call, played as silence
+    uint32_t rx_ints;             // bursts the chip reported (the receive interrupt, before any filter of ours)
+    uint32_t rx_voice;            // ... voice bursts
+    uint32_t rx_emb_pi;           // ... with bit 17 of RX_TYPE_INFO set (the engine drops those: hr_c7000.c)
     uint32_t data_ok[16];         // data bursts by data type, CRC good / bad
     uint32_t data_bad[16];
 } dmr_ep_stats_t;
 
 const volatile dmr_ep_stats_t *dmrEpStats(void);
 void dmrEpStatsClear(void);
-// A data burst came: its data type (0 PI header, 1 voice LC header, 2 terminator ...) and if the chip's CRC held
-void dmrEpNoteData(uint8_t data_type, bool crc_ok);
+// A burst came from the chip, first thing in the receive interrupt: a data burst (its data type: 0 PI header, 1 voice LC
+// header, 2 terminator ...) or voice, if the chip's CRC held, and bit 17 of RX_TYPE_INFO
+void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi);
 // The current call, for "state ep": encrypted / key found and MI known / the key's algorithm and id / its MI
 void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi);
 

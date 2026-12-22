@@ -1,0 +1,115 @@
+diff -ruN prev/docs/cli.md cur2/docs/cli.md
+--- prev/docs/cli.md	2026-12-22 07:14:13.864893118 +0000
++++ cur2/docs/cli.md	2026-12-22 07:33:18.209129921 +0000
+@@ -157,7 +157,7 @@
+ | `radio` | `receiving transmitting radio dbm signal noise lockouts rf_lock rf_chip rf_name rf_on_air` |
+ | `aprs` | `aprs_via aprs_gateway aprs_flags aprs_lat aprs_lon` |
+ | `sms` | `sms_format` |
+-| `ep` | DMR Enhanced Privacy receiver (docs/dmr-ep.md): `ep_keys_in_codeplug ep_key0..7` (algorithm, id: never the key) `ep_call_*` (the call now: encrypted, key found, algorithm, key id, MI) `ep_lc_last` (FLCO, FID, service options of the last LC) `ep_pi_*` (PI headers seen, of an algorithm we do, without a key, the last one's 10 bytes) `ep_bursts_decrypted ep_bursts_muted ep_data_by_type` (data bursts by type: good/bad CRC) |
++| `ep` | DMR Enhanced Privacy receiver (docs/dmr-ep.md): `ep_keys_in_codeplug ep_key0..7` (algorithm, id: never the key) `ep_call_*` (the call now: encrypted, key found, algorithm, key id, MI) `ep_rx_ints ep_rx_voice ep_rx_emb_pi_bit` (bursts the chip reported before any filter: all, voice, with bit 17 set) `ep_lc_last` (FLCO, FID, service options of the last LC) `ep_pi_*` (PI headers seen, of an algorithm we do, without a key, the last one's 10 bytes) `ep_bursts_decrypted ep_bursts_muted ep_data_by_type` (data bursts by type: good/bad CRC) |
+ | `ysf` | `ysf_active ysf_src ysf_dst ysf_dgid ysf_has_location ysf_lat ysf_lon`: the last YSF call (the fields stay after it ends), its position from the DT fields |
+ | `reset` | `reset`: why the radio started: `power_on` (nothing kept in RAM through it), `software` (`reboot`, the CPS's restart), `stall` or `exception` (the watchdog after one), `other` (RAM kept, no mark and no record: a quick power off and on, say). The first start after an update that changes the size of `.bss` reads `power_on` (the kept RAM moves); `reset_record`: for a stall what (1 tick, 2 main task) pc tick task ms, for an exception 0x100 + its number, pc psr lr ms (hex, 0 after the others); `watchdog_resets` since the power on; `uptime_ms` |
+ | `counters` | Counted since the start where something is lost, 0 when all went well: `ui_drops` (posts the full UI queue refused; only refused key events are lost: a data change waits for the next one, knob steps are posted again), `flash_timeouts` (a flash erase or program still busy at its time limit), `cable_overruns` `gps_overruns` (times the cable's or the GPS's UART lost bytes, its receive FIFO full: events, not bytes, and a lower bound) |
+diff -ruN prev/src/app/cli_radio.c cur2/src/app/cli_radio.c
+--- prev/src/app/cli_radio.c	2026-12-22 07:14:13.865415433 +0000
++++ cur2/src/app/cli_radio.c	2026-12-22 07:33:18.224564162 +0000
+@@ -141,6 +141,9 @@
+     cli_put(out, "ep_call_alg", "%u", (unsigned)alg);
+     cli_put(out, "ep_call_key_id", "%u", (unsigned)key_id);
+     cli_put(out, "ep_call_mi", "%08lX", (unsigned long)mi);
++    cli_put(out, "ep_rx_ints", "%lu", (unsigned long)s->rx_ints);
++    cli_put(out, "ep_rx_voice", "%lu", (unsigned long)s->rx_voice);
++    cli_put(out, "ep_rx_emb_pi_bit", "%lu", (unsigned long)s->rx_emb_pi);
+     cli_put(out, "ep_encrypted_calls", "%lu", (unsigned long)s->encrypted_calls);
+     cli_put(out, "ep_lc_count", "%lu", (unsigned long)s->lc_count);
+     cli_put(out, "ep_lc_last", "flco=%02X fid=%02X so=%02X", (unsigned)s->lc_last[0], (unsigned)s->lc_last[1],
+diff -ruN prev/src/dmr/dmr_ep_glue.c cur2/src/dmr/dmr_ep_glue.c
+--- prev/src/dmr/dmr_ep_glue.c	2026-12-22 07:14:13.865651394 +0000
++++ cur2/src/dmr/dmr_ep_glue.c	2026-12-22 07:33:18.229334073 +0000
+@@ -145,8 +145,16 @@
+     memset((void *)&stats, 0, sizeof(stats));
+ }
+ 
+-void dmrEpNoteData(uint8_t data_type, bool crc_ok)
++void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi)
+ {
++    stats.rx_ints++;
++    if (emb_pi) {
++        stats.rx_emb_pi++;
++    }
++    if (!is_data) {
++        stats.rx_voice++;
++        return;
++    }
+     if (data_type < 16) {
+         if (crc_ok) {
+             stats.data_ok[data_type]++;
+diff -ruN prev/src/dmr/dmr_ep_glue.h cur2/src/dmr/dmr_ep_glue.h
+--- prev/src/dmr/dmr_ep_glue.h	2026-12-22 07:14:13.865828375 +0000
++++ cur2/src/dmr/dmr_ep_glue.h	2026-12-22 07:33:18.229307614 +0000
+@@ -55,14 +55,18 @@
+     uint8_t pi_last[10];          // the last PI header's 10 bytes, as the chip gave them
+     uint32_t bursts_decrypted;
+     uint32_t bursts_muted;        // of an encrypted call, played as silence
++    uint32_t rx_ints;             // bursts the chip reported (the receive interrupt, before any filter of ours)
++    uint32_t rx_voice;            // ... voice bursts
++    uint32_t rx_emb_pi;           // ... with bit 17 of RX_TYPE_INFO set (the engine drops those: hr_c7000.c)
+     uint32_t data_ok[16];         // data bursts by data type, CRC good / bad
+     uint32_t data_bad[16];
+ } dmr_ep_stats_t;
+ 
+ const volatile dmr_ep_stats_t *dmrEpStats(void);
+ void dmrEpStatsClear(void);
+-// A data burst came: its data type (0 PI header, 1 voice LC header, 2 terminator ...) and if the chip's CRC held
+-void dmrEpNoteData(uint8_t data_type, bool crc_ok);
++// A burst came from the chip, first thing in the receive interrupt: a data burst (its data type: 0 PI header, 1 voice LC
++// header, 2 terminator ...) or voice, if the chip's CRC held, and bit 17 of RX_TYPE_INFO
++void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi);
+ // The current call, for "state ep": encrypted / key found and MI known / the key's algorithm and id / its MI
+ void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi);
+ 
+diff -ruN prev/src/dmr/hr_c7000.c cur2/src/dmr/hr_c7000.c
+--- prev/src/dmr/hr_c7000.c	2026-12-22 07:14:13.866157907 +0000
++++ cur2/src/dmr/hr_c7000.c	2026-12-22 07:33:18.229115604 +0000
+@@ -830,6 +830,7 @@
+ 	rxPrivacyIndicator = (uint8_t)(reg51 >> 17) & 0x01;
+ 
+ 	rxSyncType = (uint8_t)(reg51 >> 2) & 0x03;
++	dmrEpNoteRx(rxSyncClass == SYNC_CLASS_DATA, rxDataType, hrc7000CrcIsValid(), rxPrivacyIndicator != 0); // counters only: before our filters
+ 
+ 	if (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_FORCE_DMO) == 0)
+ 	{
+@@ -1092,10 +1093,6 @@
+ 	{
+ 		// DMR Enhanced Privacy: the voice LC header says if the call is encrypted, the PI header (data type 0, its CRC
+ 		// with PI_CRC_MASK by the chip) which key and the MI: docs/dmr-ep.md
+-		if (rxSyncClass == SYNC_CLASS_DATA)
+-		{
+-			dmrEpNoteData(rxDataType, hrc7000CrcIsValid());
+-		}
+ 		if ((rxSyncClass == SYNC_CLASS_DATA) && hrc7000CrcIsValid() && ((rxDataType == 0) || (rxDataType == 1)))
+ 		{
+ 			uint8_t ram[LC_DATA_LENGTH];
+Binary files prev/tests/__pycache__/conftest.cpython-312-pytest-9.2.0.pyc and cur2/tests/__pycache__/conftest.cpython-312-pytest-9.2.0.pyc differ
+Binary files prev/tests/firmware/__pycache__/test_dmr_ep.cpython-312-pytest-9.2.0.pyc and cur2/tests/firmware/__pycache__/test_dmr_ep.cpython-312-pytest-9.2.0.pyc differ
+diff -ruN prev/tests/firmware/dmr_ep_glue_test.c cur2/tests/firmware/dmr_ep_glue_test.c
+--- prev/tests/firmware/dmr_ep_glue_test.c	2026-12-22 07:14:13.866589847 +0000
++++ cur2/tests/firmware/dmr_ep_glue_test.c	2026-12-22 07:33:18.253430446 +0000
+@@ -305,10 +305,12 @@
+         dmrEpRxReset();
+         send_pi(DMR_EP_ARC4, 77, 1); // no such key
+         CHECK(!dmrEpRxBurst(copy, 1) && st->pi_no_key == 1 && st->bursts_muted == 1);
+-        dmrEpNoteData(0, true);
+-        dmrEpNoteData(0, false);
+-        dmrEpNoteData(1, true);
++        dmrEpNoteRx(true, 0, true, false);
++        dmrEpNoteRx(true, 0, false, true);
++        dmrEpNoteRx(true, 1, true, false);
++        dmrEpNoteRx(false, 0, true, true);
+         CHECK(st->data_ok[0] == 1 && st->data_bad[0] == 1 && st->data_ok[1] == 1);
++        CHECK(st->rx_ints == 4 && st->rx_voice == 1 && st->rx_emb_pi == 2);
+         dmrEpStatsClear();
+         CHECK(st->pi_count == 0 && st->data_ok[0] == 0 && st->bursts_muted == 0);
+     }
+Binary files prev/tests/lib/testlib/__pycache__/__init__.cpython-312.pyc and cur2/tests/lib/testlib/__pycache__/__init__.cpython-312.pyc differ
+Binary files prev/tests/lib/testlib/__pycache__/cc.cpython-312.pyc and cur2/tests/lib/testlib/__pycache__/cc.cpython-312.pyc differ
