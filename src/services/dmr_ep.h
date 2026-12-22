@@ -1,4 +1,4 @@
-/*
+/*!!
  * DMR Enhanced Privacy (ARC4, 40-bit key): the cipher and the on-air fields, no OS, no hardware, also built on the PC
  * (tests/firmware/dmr_ep_test.c). License: as the rest of OpenDMR (see LICENSE).
  *
