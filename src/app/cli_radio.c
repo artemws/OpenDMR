@@ -38,13 +38,12 @@
 #include "aprs.h"
 #include "aprs_dmr.h"
 #include "sms.h"
+#include "dmr_ep_glue.h"
 #include "dmr.h"
 #include "ysf_radio.h"
 #include "systime.h"
 #include "ssb_tx.h"
 #include "cli.h"
-#include "dmr_ep.h"
-#include "dmr_ep_glue.h"
 
 /* ---- The state ---- */
 
@@ -105,37 +104,26 @@ static void state_ysf(cli_out_t *out)
     cli_put(out, "ysf_lon", "%ld", (long)call.longitude_e5);
 }
 
-static void put_hex(cli_out_t *out, const char *key, const volatile uint8_t *b, int n)
-{
-    char text[2 * 16 + 1];
-
-    for (int i = 0; i < n && i < 16; i++) {
-        snprintf(text + (2 * i), 3, "%02X", (unsigned)b[i]);
-    }
-    cli_put(out, key, "%s", text);
-}
-
-// "state ep": what the DMR Enhanced Privacy receiver has seen (dmr_ep_glue.h), to tell why a call is not decrypted
+// "ep": DMR Enhanced Privacy receiver diagnostics (docs/dmr-ep.md)
 static void state_ep(cli_out_t *out)
 {
     const volatile dmr_ep_stats_t *s = dmrEpStats();
     bool encrypted, ready;
     uint8_t alg, key_id;
     uint32_t mi;
-    char types[16 * 24];
-    int at = 0;
+    uint8_t k_alg, k_id, k[5];
 
-    dmrEpCallInfo(&encrypted, &ready, &alg, &key_id, &mi);
     cli_put(out, "ep_keys_in_codeplug", "%d", dmrEpKeysConfigured() ? 1 : 0);
     for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
-        uint8_t a, id, key[5];
-        char name[12];
-
-        if (dmrEpKeyForSlot(i, &a, &id, key)) {
-            snprintf(name, sizeof(name), "ep_key%u", i);
-            cli_put(out, name, "alg=%u id=%u", (unsigned)a, (unsigned)id); // never the key itself
+        char name[16];
+        snprintf(name, sizeof(name), "ep_key%u", i);
+        if (dmrEpKeyForSlot(i, &k_alg, &k_id, k)) {
+            cli_put(out, name, "alg=%u id=%u", (unsigned)k_alg, (unsigned)k_id);
+        } else {
+            cli_put(out, name, "-");
         }
     }
+    dmrEpCallInfo(&encrypted, &ready, &alg, &key_id, &mi);
     cli_put(out, "ep_call_encrypted", "%d", encrypted ? 1 : 0);
     cli_put(out, "ep_call_ready", "%d", ready ? 1 : 0);
     cli_put(out, "ep_call_alg", "%u", (unsigned)alg);
@@ -149,26 +137,31 @@ static void state_ep(cli_out_t *out)
     cli_put(out, "ep_lc_last", "flco=%02X fid=%02X so=%02X", (unsigned)s->lc_last[0], (unsigned)s->lc_last[1],
             (unsigned)s->lc_last[2]);
     cli_put(out, "ep_pi_count", "%lu", (unsigned long)s->pi_count);
-    cli_put(out, "ep_pi_parsed", "%lu", (unsigned long)s->pi_parsed);
+    cli_put(out, "ep_pi_ours", "%lu", (unsigned long)s->pi_ours);
     cli_put(out, "ep_pi_no_key", "%lu", (unsigned long)s->pi_no_key);
-    put_hex(out, "ep_pi_last", s->pi_last, 10);
+    {
+        char hex[21];
+        for (int i = 0; i < 10; i++) {
+            sprintf(hex + 2 * i, "%02X", s->pi_last[i]);
+        }
+        cli_put(out, "ep_pi_last", "%s", hex);
+    }
     cli_put(out, "ep_bursts_decrypted", "%lu", (unsigned long)s->bursts_decrypted);
     cli_put(out, "ep_bursts_muted", "%lu", (unsigned long)s->bursts_muted);
-    types[0] = '\0';
-    for (int t = 0; t < 16; t++) { // data bursts by data type: type:good/bad
+    for (int t = 0; t < 16; t++) {
         if (s->data_ok[t] || s->data_bad[t]) {
-            at += snprintf(types + at, sizeof(types) - (size_t)at, "%d:%lu/%lu ", t, (unsigned long)s->data_ok[t],
-                           (unsigned long)s->data_bad[t]);
+            char name[24];
+            snprintf(name, sizeof(name), "ep_data_type_%d", t);
+            cli_put(out, name, "ok=%lu bad=%lu", (unsigned long)s->data_ok[t], (unsigned long)s->data_bad[t]);
         }
     }
-    cli_put(out, "ep_data_by_type", "%s", types);
 }
 
 const cli_state_t cli_radio_states[] = {
-    {"ep", state_ep},
     {"radio", state_radio},
     {"aprs", state_aprs},
     {"sms", state_sms},
+    {"ep", state_ep},
     {"ysf", state_ysf},
     {NULL, NULL},
 };
@@ -510,51 +503,7 @@ static void run_spectrum(cli_args_t *args, cli_out_t *out)
     reply_accepted(out, radio_sweep_start(&sweep, 0));
 }
 
-// ep clear: the receiver's counters to zero
-static void run_ep_clear(cli_args_t *args, cli_out_t *out)
-{
-    (void)args;
-    dmrEpStatsClear();
-    cli_ok(out);
-}
-
-// ep key arc4|hytera ID KEY10HEX: a key for this run only (the codeplug's are read at the first use), to try without the CPS
-static void run_ep_key(cli_args_t *args, cli_out_t *out)
-{
-    int32_t id;
-    uint8_t *key;
-    uint32_t n;
-    uint8_t alg;
-
-    if (args->count != 3) {
-        cli_error(out, "ep key arc4|hytera ID KEY(10 hex digits)");
-        return;
-    }
-    if (strcmp(args->word[0], "arc4") == 0) {
-        alg = DMR_EP_ARC4;
-    } else if (strcmp(args->word[0], "hytera") == 0) {
-        alg = DMR_EP_ARC4_HYTERA;
-    } else {
-        cli_error(out, "algorithm");
-        return;
-    }
-    if (!cli_number(out, args->word[1], 0, 255, &id) || !cli_hex(out, args->word[2], &key, &n)) {
-        return;
-    }
-    if (n != DMR_EP_KEY_BYTES) {
-        cli_error(out, "key: 10 hex digits");
-        return;
-    }
-    if (!dmrEpKeySet(alg, (uint8_t)id, key)) {
-        cli_error(out, "no room");
-        return;
-    }
-    cli_ok(out);
-}
-
 const cli_command_t cli_radio_commands[] = {
-    {"ep clear", "", run_ep_clear},
-    {"ep key", "", run_ep_key},
     {"aprs beacon", "", run_aprs_beacon},
     {"aprs position", "", run_aprs_position},
     {"aprs gateway", "", run_aprs_gateway},
