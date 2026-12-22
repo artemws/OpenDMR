@@ -232,6 +232,29 @@ int main(void)
         }
     }
 
+    // A repeated burst number is not a superframe boundary and must not step the MI.
+    dmrEpRxReset();
+    send_pi(DMR_EP_ARC4, 7, 0x76543210);
+    {
+        tx_t t;
+        uint8_t b[27];
+
+        dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0x76543210);
+        tx_burst(&t, 1, b);
+        CHECK(dmrEpRxBurst(b, 1) && same_plain(b, &t));
+        tx_burst(&t, 2, b);
+        CHECK(dmrEpRxBurst(b, 2) && same_plain(b, &t));
+        tx_burst(&t, 2, b); // duplicate seq 2
+        CHECK(dmrEpRxBurst(b, 2) && same_plain(b, &t));
+        for (unsigned seq = 3; seq <= 6; seq++) {
+            tx_burst(&t, seq, b);
+            CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
+        }
+        dmr_ep_next_superframe(&t.ep);
+        tx_burst(&t, 1, b);
+        CHECK(dmrEpRxBurst(b, 1) && same_plain(b, &t));
+    }
+
     // burst F lost in the second superframe: the MI steps all the same
     dmrEpRxReset();
     send_pi(DMR_EP_ARC4, 7, 0x12345678);
