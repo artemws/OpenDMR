@@ -83,6 +83,7 @@
 #include "voice_play.h"
 #include "dmr_demod.h"
 #include "dmr_l2.h"
+#include "dmr_ep_glue.h" // DMR Enhanced Privacy (ARC4): the receiver hooks, as in hr_c7000.c
 #include "dmr_soft.h"
 #include "ambe.h"
 #include "dmr_data.h"
@@ -214,6 +215,7 @@ static void call_end(int ts)
     s->pos = -1;
     if (playing == ts) {
         playing = -1;
+        dmrEpRxReset(); // EP: clean cipher state for the next call
         voice_play_end(); // what is queued played out, then the speaker off
         dmr_call_over();
         dmr_soft_call_beeps(false);
@@ -247,20 +249,26 @@ static void call_lc(int ts, const uint8_t lc[9])
         dmr_soft_stats.calls++;
         if (playing < 0) {
             playing = ts;
+            dmrEpRxReset(); // EP: a new call played, clean cipher state before its LC marks it
             vocoderReset();
             voice_play_prepare(); // the speaker on while the voice comes (the header is before it)
             dmr_soft_call_beeps(true);
         }
     }
     if (playing == ts) {
+        dmrEpRxLc(lc); // EP: FID 0x10 + the privacy bit of the service options mark the played call encrypted
         dmr_lc_heard(lc, (uint8_t)ts);
     }
 }
 
-static void voice(const uint8_t b[DMR_BURST_BYTES])
+static void voice(const uint8_t b[DMR_BURST_BYTES], uint8_t seq)
 {
     uint8_t ambe[3][DMR_AMBE_BYTES];
     dmr_voice_frames(b, ambe);
+    // EP: decrypt the 3 AMBE frames in place; false = encrypted, no key / no MI yet -> play nothing
+    if (!dmrEpRxBurst((uint8_t *)ambe, seq)) {
+        return;
+    }
     uint32_t t0 = systime_get_us();
     for (int f = 0; f < 3; f++) {
         int16_t *out = voice_play_frame();
@@ -481,6 +489,11 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             dmr_soft_stats.headers++;
             p25_ev_log(42, (uint16_t)ts); // the delay log (p25_radio.c): a voice LC header received
             call_lc(ts, lc);
+        } else if ((dt == DMR_DT_PI_HEADER) && dmr_bptc196(b->bits, lc) &&
+                   lc_crc_ok(lc, 0x6969)) { // PI header CRC mask (PI_CRC_MASK in hr_c7000.c)
+            if (playing == ts) {
+                dmrEpRxPiHeader(lc); // EP: alg / key id / MI of the played call, between its LC header and burst A
+            }
         } else if ((dt == DMR_DT_TERMINATOR_LC) && dmr_bptc196(b->bits, lc) &&
                    lc_crc_ok(lc, DMR_MASK_TERMINATOR_LC)) {
             dmr_soft_stats.terminators++;
@@ -537,7 +550,7 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             if ((rx_voice_logged < 3) || dmr_soft_log_all_voice) {
                 p25_ev_log(43, (uint16_t)rx_voice_logged++); // a voice burst received, before its decoding
             }
-            voice(b->bits);
+            voice(b->bits, (uint8_t)(s->pos + 1)); // s->pos 0..5 = burst A..F
         }
     }
 }
