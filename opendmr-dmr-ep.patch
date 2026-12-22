@@ -1,0 +1,1571 @@
+diff -ruN a/docs/dmr-ep.md b/docs/dmr-ep.md
+--- a/docs/dmr-ep.md	1970-01-01 00:00:00.000000000 +0000
++++ b/docs/dmr-ep.md	2026-12-21 07:51:03.423848953 +0000
+@@ -0,0 +1,90 @@
++# DMR Enhanced Privacy (ARC4-40): status and integration plan
++
++## Done: `src/services/dmr_ep.[ch]` (+ `tests/firmware/test_dmr_ep.py`)
++
++No OS, no hardware, builds on the PC. Two flavours, selected by the PI header (see the header comment of `dmr_ep.h`):
++
++| | Motorola / DMRA | Hytera Enhanced |
++|---|---|---|
++| PI header | MFID 0x10, ALG 0x21, 32-bit MI, destination in bytes 7..9 | MFID 0x68, ALG 0x02, 40-bit MI, checksum byte |
++| keystream | RC4(key5 + MI4), drop 256, 7 bytes a frame | RC4(key5) ^ key ^ MI, no drop, 49 bits a frame, nothing skipped |
++| MI step per superframe | LFSR x^32+x^4+x^2+1, 32 shifts | 5 bytes, each rotated with its own tap |
++| IV in voice | next superframe's MI, last 4 bits of each of the 18 frames, CRC-4, 3 Golay words (a nibble a burst) | not seen |
++| burst F field | ALG low 3 bits + key id, Hamming(15,11,3) | not known |
++
++Checked: RC4 against classic and RFC 6229 vectors; keystreams and MI steps against the behaviour of an independent
++decoder (DSD-FME); IV words, parity form, nibble layout and burst F field against RadioFoundry's encoders (MIT, measured
++on air for AES-256 on this very chip: 20,000 random MIs, all 2,048 burst F fields, no difference); the whole chain
++(XOR on the 49 bits, IV embed, FEC, decode, IV extract, XOR) through the real `ambe_encode_frame()` /
++`ambe_decode_frame()` of `vocoder/c/ambe` (720 frames, no error).
++**Not checked: against a Motorola or a Hytera radio, and the ARC4 flavour specifically** (RadioFoundry measured AES-256,
++BP only otherwise; its README lists ARC4 as planned). The IV / burst F / PI header facts are the DMRA mechanism shared by
++the algorithms, assumed to hold for ARC4.
++
++## What RadioFoundry's measurements settle (docs/spec/dmr-voice.md 5, modem-hrc7000.md; MIT)
++
++1. **The EMB PI bit is not privacy.** `RX_TYPE_INFO` b17 is the pre-emption / power control indicator (ETSI's "PI" in the
++   EMB): encrypted AES calls had it 0 on every burst, and a repeater sets it on burst F of a *clear* call, where the embedded
++   field then carries reverse channel bits, not an LC. So the engine's checks of b17 (`hr_c7000.c`, the embedded LC
++   interrupt and the RX handlers) were never in the way of encrypted calls and **stay as they are**. Privacy is told by
++   the voice LC (FID 0x10, service options 0x40) and the PI header only.
++2. **PI header** = data type 0, between the voice LC header and burst A, one per over. The chip does its CRC with
++   `PI_CRC_MASK` 0x6969 (OpenDMR already writes it, `hr_c7000.c` ~2987). TX: the 10 bytes in TX RAM 0x00..0x09, then
++   `LAYER2_SEND_TYPE` data type 0 as for the LC header. RX: `RX_TYPE_INFO` data_type 0, the 10 bytes in RX RAM.
++3. **Burst numbering** is `RX_TYPE_INFO` bits 14:12, 1..6 = A..F (what `rxDataType2 & 7` already is).
++4. **Burst F field** (needed: a receiver of another make played the first superframe and then noise without it): the
++   4 bytes of `dmr_ep_burst_f_field()` (bit 31 first) to TX RAM 0x29..0x2C and `VOICE_EMB_CTRL` = 0 (it is 2, the chip's
++   own filler, at `hr_c7000.c` ~3028) before the transmission starts.
++5. **RX error handling**: re-encoding a decrypted frame cleanly hides the channel's bit errors from the vocoder (every
++   frame reads as good, a bad one plays as wrong voice instead of being concealed). RadioFoundry keeps the errors
++   (`dmrPrivacyRxOpen` / `RxClose`); mind that C1 is masked with a PN sequence of C0's data. Our chain test uses the clean form.
++6. The first superframe of an over uses the PI header's MI as it is; the next one uses the LFSR step (AES: IV words).
++
++## Done, built nowhere yet: the receiver (`src/dmr/dmr_ep_glue.[ch]`, hooks in `hr_c7000.c`, `vocoder.[ch]`)
++
++Patch: `dmr_ep_rx.patch`. The glue's logic is tested on the PC (`tests/firmware/dmr_ep_glue_test.c`: clear call untouched,
++encrypted without key / PI header muted, decryption over several superframes, PI header sent again, burst F lost,
++wrong key, an algorithm we do not do, Hytera); `hr_c7000.c` passes a host syntax check. **No firmware was built or
++flashed**: the C-SKY toolchain was not at hand.
++
++- `vocoder.c`: `vocoderMapFrameBits()` takes a frame's FEC off, calls a function on its 49 bits, puts the FEC back (the
++  vocoder's code lives in the RAM overlay, so only `vocoder.c` calls it).
++- `hr_c7000.c`: the voice LC header (data type 1) and the embedded LC go to `dmrEpRxLc()`; the PI header (data type 0)
++  goes to `dmrEpRxPiHeader()` (both only with a valid CRC, not while transmitting); `dmrEpRxReset()` where an RX call
++  starts; the burst number is kept with the burst (`hrc.rxVoiceSeq`); the foreground decrypts the 27 bytes before
++  `codecDecode()` (not the silence the engine inserts itself), and plays silence when the call is encrypted and there
++  is no key, no MI, or an algorithm we do not do.
++- Keys: the codeplug's custom data block `CUSTOM_DATA_TYPE_DMR_KEYS` (0x4454000B, 132 bytes: version 1, 8 records of
++  algorithm, key id, key, name), written by the CPS's Encryption page (opendmr-cps `js/codeplug/ep_keys.js`), read at the
++  first use (`dmrEpKeysLoad()`); a DMR channel names the slot it transmits with in `flag3` (`codeplug_channel_ep_slot()`:
++  bit 3, the slot in bits 4-6, bit 7 a tag; tag-less bytes of other CPSs mean nothing). The firmware test reads the very
++  bytes the CPS's test writes. The keys are stored as they are, not encrypted. `dmrEpKeySet()` stays for tests and a
++  debug command.
++- Not done: late entry without a PI header (`dmr_ep_iv_extract` over a buffered superframe), the RX error handling of
++  point 5 above (errors are hidden from the vocoder).
++
++## Not done: transmit
++
++1. **TX.** Voice LC with FID 0x10 and service options 0x40; a PI header (`dmr_ep_pi_build`) after the LC headers
++   (`DMR_STATE_TX_START_1/3/5`); burst F field; `codecEncodeBlock()` needs the frame counter: encrypt, then
++   `dmr_ep_iv_embed_frame(next MI, burst, k)` for each frame as it is made.
++2. **Other paths.** The hotspot passes frames as they are: leave it alone. `services/dmr_soft.c` (software DMR) calls
++   `vocoderDecodeFrame` / `vocoderEncodeFrame` itself: the same hook, if EP is wanted there.
++
++## Verify on the air before trusting any of it
++
++- Receive a Motorola and a Hytera call with a known key and compare with DSD-FME on the same recording (`rx_capture`).
++- Transmit and have both radios, then DSD-FME, decode it. Watch: key before MI in the RC4 key (DSD-FME's order), the
++  next-MI rule for the IV, PI header bytes 7..9 (the destination, RadioFoundry saw `00 00 01` for TG 1) and byte 8
++  for Hytera (here 0), Hytera's MI per superframe.
++
++## Reference
++
++RadioFoundry (https://github.com/gzalo/RadioFoundry, MIT) has the call stack with a crypt hook for AES-256 and Basic
++Privacy on this chip. Code taken from it must keep its MIT notice; OpenDMR's README says it has no code of others'
++firmware, so this file only describes facts.
++
++## Legal
++
++Encryption is forbidden in the amateur service in many countries: check yours. Motorola's EP is covered by US 8,422,679
++(the README already warns about the DVSI patents on the vocoder).
+diff -ruN a/src/dmr/dmr_ep_glue.c b/src/dmr/dmr_ep_glue.c
+--- a/src/dmr/dmr_ep_glue.c	1970-01-01 00:00:00.000000000 +0000
++++ b/src/dmr/dmr_ep_glue.c	2026-12-21 07:51:03.437646422 +0000
+@@ -0,0 +1,230 @@
++// DMR Enhanced Privacy, the receiver's state: see dmr_ep_glue.h
++#include <string.h>
++
++#include "custom_data.h"
++#include "dmr_ep_glue.h"
++#include "dmr_ep.h"
++#include "vocoder.h"
++
++#define LC_FID_MOTOROLA   0x10
++#define LC_SO_PRIVACY     0x40
++#define FLCO_GROUP        0x00
++#define FLCO_UNIT_TO_UNIT 0x03
++
++typedef struct {
++    bool used;
++    uint8_t alg, key_id;
++    uint8_t key[DMR_EP_KEY_BYTES];
++} ep_key_t;
++
++static ep_key_t keys[DMR_EP_KEY_SLOTS];
++static bool keys_loaded;     // the codeplug's block was read (or tried)
++static bool keys_configured; // and there was one
++
++static volatile bool rx_encrypted;   // the call is encrypted (the LC or a PI header said so)
++static volatile bool rx_pi_pending;  // a PI header came (the interrupt), the foreground has not used it yet
++static dmr_ep_pi_t rx_pi;            // ... which
++static bool rx_ready;                // the cipher is set up for this call: key found, MI known
++static uint8_t rx_alg, rx_key_id;
++static uint64_t rx_first_mi;         // the MI the call began with (a PI header sent again is not a new call)
++static uint8_t rx_last_seq;          // the last burst number decrypted, 0: none yet
++static dmr_ep_t rx_ep;
++
++bool dmrEpKeysFromBlock(const uint8_t *block, uint32_t length)
++{
++    memset(keys, 0, sizeof(keys));
++    keys_configured = false;
++    if (length != DMR_EP_KEYS_BLOCK_LENGTH || block[0] != 1) {
++        return false;
++    }
++    keys_configured = true;
++    for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
++        const uint8_t *r = block + 4 + (16 * i);
++
++        if (r[0] != DMR_EP_ARC4 && r[0] != DMR_EP_ARC4_HYTERA) {
++            continue;
++        }
++        keys[i].used = true;
++        keys[i].alg = r[0];
++        keys[i].key_id = r[1];
++        memcpy(keys[i].key, r + 2, DMR_EP_KEY_BYTES);
++    }
++    return true;
++}
++
++bool dmrEpKeysLoad(void)
++{
++    uint8_t block[DMR_EP_KEYS_BLOCK_LENGTH];
++
++    keys_loaded = true;
++    rx_ready = false;
++    if (!custom_data_read(CUSTOM_DATA_TYPE_DMR_KEYS, block, sizeof(block))) {
++        memset(keys, 0, sizeof(keys));
++        keys_configured = false;
++        return false;
++    }
++    return dmrEpKeysFromBlock(block, sizeof(block));
++}
++
++// The block is read where the keys are first used, in the task that decrypts (the flash read, once)
++static void ensure_loaded(void)
++{
++    if (!keys_loaded) {
++        (void)dmrEpKeysLoad();
++    }
++}
++
++bool dmrEpKeysConfigured(void)
++{
++    ensure_loaded();
++    return keys_configured;
++}
++
++bool dmrEpKeyForSlot(unsigned slot, uint8_t *alg, uint8_t *key_id, uint8_t key[5])
++{
++    ensure_loaded();
++    if (slot >= DMR_EP_KEY_SLOTS || !keys[slot].used) {
++        return false;
++    }
++    *alg = keys[slot].alg;
++    *key_id = keys[slot].key_id;
++    memcpy(key, keys[slot].key, DMR_EP_KEY_BYTES);
++    return true;
++}
++
++bool dmrEpKeySet(uint8_t alg, uint8_t key_id, const uint8_t key[5])
++{
++    ep_key_t *free_slot = NULL;
++
++    ensure_loaded();
++    if (alg != DMR_EP_ARC4 && alg != DMR_EP_ARC4_HYTERA) {
++        return false;
++    }
++    for (int i = 0; i < DMR_EP_KEY_SLOTS; i++) {
++        if (keys[i].used && keys[i].alg == alg && keys[i].key_id == key_id) {
++            memcpy(keys[i].key, key, DMR_EP_KEY_BYTES);
++            return true;
++        }
++        if (!keys[i].used && free_slot == NULL) {
++            free_slot = &keys[i];
++        }
++    }
++    if (free_slot == NULL) {
++        return false;
++    }
++    free_slot->used = true;
++    free_slot->alg = alg;
++    free_slot->key_id = key_id;
++    memcpy(free_slot->key, key, DMR_EP_KEY_BYTES);
++    return true;
++}
++
++void dmrEpKeyClearAll(void)
++{
++    keys_loaded = true; // cleared on purpose: the codeplug's are not read behind it
++    memset(keys, 0, sizeof(keys));
++    rx_ready = false;
++}
++
++void dmrEpRxReset(void)
++{
++    rx_encrypted = false;
++    rx_pi_pending = false;
++    rx_ready = false;
++    rx_last_seq = 0;
++}
++
++void dmrEpRxLc(const uint8_t *lc)
++{
++    if ((lc[0] == FLCO_GROUP || lc[0] == FLCO_UNIT_TO_UNIT) && lc[1] == LC_FID_MOTOROLA && (lc[2] & LC_SO_PRIVACY)) {
++        rx_encrypted = true;
++    }
++}
++
++void dmrEpRxPiHeader(const uint8_t *pi10)
++{
++    uint8_t pi[10];
++    dmr_ep_pi_t p;
++
++    for (int i = 0; i < 10; i++) { // MODEM_RX_RAM: byte by byte
++        pi[i] = pi10[i];
++    }
++    rx_encrypted = true; // a PI header, whatever it holds, is an encrypted call
++    if (!dmr_ep_pi_parse(pi, &p)) {
++        return; // not an Enhanced Privacy we do: encrypted, never ready, the burst muted
++    }
++    rx_pi = p;
++    rx_pi_pending = true;
++}
++
++bool dmrEpRxIsEncrypted(void)
++{
++    return rx_encrypted;
++}
++
++static const ep_key_t *find_key(uint8_t alg, uint8_t key_id)
++{
++    ensure_loaded();
++    for (int i = 0; i < DMR_EP_KEY_SLOTS; i++) {
++        if (keys[i].used && keys[i].alg == alg && keys[i].key_id == key_id) {
++            return &keys[i];
++        }
++    }
++    return NULL;
++}
++
++typedef struct {
++    const dmr_ep_t *ep;
++    unsigned frame;
++} xor_ctx_t;
++
++static void xor_frame(void *ctx, uint8_t d49[49])
++{
++    const xor_ctx_t *x = ctx;
++
++    dmr_ep_xor_frame(x->ep, x->frame, d49);
++}
++
++bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
++{
++    if (!rx_encrypted) {
++        return true; // a clear call: as it is
++    }
++    if (rx_pi_pending) {
++        dmr_ep_pi_t p = rx_pi;
++
++        rx_pi_pending = false;
++        if (!(rx_ready && p.alg == rx_alg && p.key_id == rx_key_id && p.mi == rx_first_mi)) { // not the same one again
++            const ep_key_t *k = find_key(p.alg, p.key_id);
++
++            rx_ready = false;
++            if (k != NULL) {
++                dmr_ep_init(&rx_ep, p.alg, k->key, p.mi);
++                rx_alg = p.alg;
++                rx_key_id = p.key_id;
++                rx_first_mi = p.mi;
++                rx_last_seq = 0;
++                rx_ready = true;
++            }
++        }
++    }
++    if (!rx_ready || seq < 1 || seq > 6) {
++        return false;
++    }
++    // Burst F was lost if the numbers fell back without passing it: the MI steps all the same
++    if (rx_last_seq != 0 && rx_last_seq != 6 && seq <= rx_last_seq) {
++        dmr_ep_next_superframe(&rx_ep);
++    }
++    for (unsigned i = 0; i < 3; i++) {
++        xor_ctx_t ctx = {&rx_ep, 3u * (unsigned)(seq - 1) + i};
++
++        if (!vocoderMapFrameBits(burst + 9 * i, xor_frame, &ctx)) {
++            return false;
++        }
++    }
++    rx_last_seq = seq;
++    if (seq == 6) {
++        dmr_ep_next_superframe(&rx_ep);
++    }
++    return true;
++}
+diff -ruN a/src/dmr/dmr_ep_glue.h b/src/dmr/dmr_ep_glue.h
+--- a/src/dmr/dmr_ep_glue.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/dmr/dmr_ep_glue.h	2026-12-21 07:51:03.437638857 +0000
+@@ -0,0 +1,47 @@
++/*
++ * DMR Enhanced Privacy (ARC4): the receiver's state between the HR_C7000 engine (hr_c7000.c) and the cipher
++ * (services/dmr_ep.c, docs/dmr-ep.md). License: as the rest of OpenDMR (see LICENSE).
++ *
++ * Receive: the LC (dmrEpRxLc) and the PI header (dmrEpRxPiHeader) are told from the interrupt; the foreground gives every
++ * voice burst taken from the radio to dmrEpRxBurst(), which decrypts it in place, or says to play nothing.
++ */
++#ifndef DMR_EP_GLUE_H
++#define DMR_EP_GLUE_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define DMR_EP_KEY_SLOTS 8
++
++// The keys are in the codeplug: the custom data block CUSTOM_DATA_TYPE_DMR_KEYS (the CPS writes it, js/codeplug/ep_keys.js),
++// 132 bytes: version 1, 3 reserved, then DMR_EP_KEY_SLOTS records of 16 bytes: the algorithm (0: empty; 1: DMR_EP_ARC4;
++// 2: DMR_EP_ARC4_HYTERA), the key id, the key (5 bytes), a name (9 ASCII). A DMR channel names the slot it transmits with
++// (codeplug_channel_ep_slot()). They are read once, at the first use after the start (the radio restarts after a write)
++#define DMR_EP_KEYS_BLOCK_LENGTH (4 + (DMR_EP_KEY_SLOTS * 16))
++
++// The block's bytes -> the slots (a bad version or length: none; a record with another algorithm: an empty slot)
++bool dmrEpKeysFromBlock(const uint8_t *block, uint32_t length);
++// The codeplug's block read again: false when there is none
++bool dmrEpKeysLoad(void);
++// There is a block in the codeplug (a CPS that never wrote keys leaves none, and the channels' key bits mean nothing)
++bool dmrEpKeysConfigured(void);
++// A slot's key (the transmitter): false when the slot is empty
++bool dmrEpKeyForSlot(unsigned slot, uint8_t *alg, uint8_t *key_id, uint8_t key[5]);
++
++// A key set from the code (a test, a debug command): the slot of that algorithm and id, else a free one
++bool dmrEpKeySet(uint8_t alg, uint8_t key_id, const uint8_t key[5]);
++void dmrEpKeyClearAll(void);
++
++// A new call received (the engine's RX start)
++void dmrEpRxReset(void);
++// A valid LC (voice LC header or embedded): FID 0x10 and the privacy bit of the service options mark an encrypted call
++void dmrEpRxLc(const uint8_t *lc);
++// A valid PI header (data type 0): its 10 data bytes. From the interrupt: only stores, the foreground uses it
++void dmrEpRxPiHeader(const uint8_t *pi10);
++// An encrypted call is on (what the engine must not play as it is)
++bool dmrEpRxIsEncrypted(void);
++// One voice burst (3 frames, 27 bytes) of burst number seq 1..6 (A..F), from the radio (not the silence the engine
++// makes): decrypted in place. false: encrypted and no key / no MI yet / not ours: play nothing
++bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq);
++
++#endif
+diff -ruN a/src/dmr/hr_c7000.c b/src/dmr/hr_c7000.c
+--- a/src/dmr/hr_c7000.c	2026-12-21 07:51:03.114939321 +0000
++++ b/src/dmr/hr_c7000.c	2026-12-21 07:51:03.437513726 +0000
+@@ -36,6 +36,7 @@
+ #include "systime.h"
+ #include "p25_phy.h"
+ #include "trx.h"
++#include "dmr_ep_glue.h"
+ 
+ #define QSODATA_TIMER_TIMEOUT            2400
+ #define QSODATA_RX_BEEP_TIMER_TIMEOUT   (QSODATA_TIMER_TIMEOUT - 1000)
+@@ -180,6 +181,7 @@
+ 	volatile bool hasAudioData;
+ 	volatile bool hasAbnormalExit;
+ 	volatile int receivedFramesCount;
++	volatile uint8_t rxVoiceSeq; // burst number 1..6 (A..F) of the voice in DMR_frame_buffer (Enhanced Privacy)
+ 	volatile bool insertSilenceFrame;
+ 	volatile bool transmissionEnabled;
+ 	volatile bool rxCRCisValid;
+@@ -522,6 +524,7 @@
+ 		lc[i] = *(MODEM_RX_RAM + i);
+ 	}
+ 
++	dmrEpRxLc(lc); // an encrypted call says so in the embedded LC too (a late entry)
+ 	hrc7000HandleLCData(SYNC_CLASS_VOICE, lc);
+ }
+ 
+@@ -911,6 +914,7 @@
+ 			if (hrc7000CheckColourCodeFilter())// Voice LC Header
+ 			{
+ 				codecInit(false);
++				dmrEpRxReset();
+ 				LedWrite(LED_GREEN_R, 1);
+ 
+ 				*LAYER2_TXRX_CTRL = 0x8040; //Receive only in next timeslot
+@@ -1025,6 +1029,7 @@
+ 				{
+ 					DMR_frame_buffer[LC_DATA_LENGTH + i] = *(MODEM_VOICE + i);
+ 				}
++				hrc.rxVoiceSeq = (uint8_t)sequenceNumber;
+ 
+ 				if (settingsUsbMode == USB_MODE_HOTSPOT)
+ 				{
+@@ -1085,6 +1090,25 @@
+ 
+ 	if (hrc.transmissionEnabled == false) // ignore the LC data when we are transmitting
+ 	{
++		// DMR Enhanced Privacy: the voice LC header says if the call is encrypted, the PI header (data type 0, its CRC
++		// with PI_CRC_MASK by the chip) which key and the MI: docs/dmr-ep.md
++		if ((rxSyncClass == SYNC_CLASS_DATA) && hrc7000CrcIsValid() && ((rxDataType == 0) || (rxDataType == 1)))
++		{
++			uint8_t ram[LC_DATA_LENGTH];
++
++			for (int i = 0; i < LC_DATA_LENGTH; i++)
++			{
++				ram[i] = *(MODEM_RX_RAM + i);
++			}
++			if (rxDataType == 0)
++			{
++				dmrEpRxPiHeader(ram);
++			}
++			else
++			{
++				dmrEpRxLc(ram);
++			}
++		}
+ 		hrc7000HandleLCData(rxSyncClass, NULL);
+ 	}
+ 
+@@ -2599,6 +2623,8 @@
+ 			// stock one), and with the interrupts off the playback ran dry: gaps of 60 ms and clicks in the audio
+ 			uint8_t burst[27];
+ 			bool decodeBurst = false;
++			bool burstFromRadio = false; // not the silence the engine makes: the only one an encrypted call decrypts
++			uint8_t burstSeq = 0;
+ 			CPU_SR_ALLOC();
+ 			CPU_CRITICAL_ENTER();
+ 
+@@ -2621,6 +2647,8 @@
+ 					else
+ 					{
+ 
++						burstFromRadio = !(hrc.hasAbnormalExit || hrc.insertSilenceFrame);
++						burstSeq = hrc.rxVoiceSeq;
+ 						memcpy(burst, (uint8_t *)((hrc.hasAbnormalExit || hrc.insertSilenceFrame) ? SILENCE_AUDIO : (DMR_frame_buffer + LC_DATA_LENGTH)), sizeof(burst));
+ 						decodeBurst = true;
+ 
+@@ -2640,6 +2668,10 @@
+ 
+ 			if (decodeBurst)
+ 			{
++				if (burstFromRadio && !dmrEpRxBurst(burst, burstSeq))
++				{
++					memcpy(burst, SILENCE_AUDIO, sizeof(burst)); // encrypted, and no key / MI / not ours: nothing to play
++				}
+ 				codecDecode(burst, 3);
+ 			}
+ 
+diff -ruN a/src/dmr/vocoder.c b/src/dmr/vocoder.c
+--- a/src/dmr/vocoder.c	2026-12-21 07:51:03.115082423 +0000
++++ b/src/dmr/vocoder.c	2026-12-21 07:51:03.437618503 +0000
+@@ -157,6 +157,19 @@
+     owner = OVERLAY_NONE;
+ }
+ 
++bool vocoderMapFrameBits(uint8_t *frame9, void (*fn)(void *ctx, uint8_t d49[49]), void *ctx)
++{
++    uint8_t d49[49];
++
++    if (!vocoder_sync()) {
++        return false;
++    }
++    ambe_decode_frame(frame9, d49);
++    fn(ctx, d49);
++    ambe_encode_frame(d49, frame9);
++    return true;
++}
++
+ void vocoderDecodeFrame(const uint8_t *in9, int16_t *pcm)
+ {
+     if (!decoder_ready) {
+diff -ruN a/src/dmr/vocoder.h b/src/dmr/vocoder.h
+--- a/src/dmr/vocoder.h	2026-12-21 07:51:03.115131274 +0000
++++ b/src/dmr/vocoder.h	2026-12-21 07:51:03.437629710 +0000
+@@ -57,6 +57,11 @@
+ // Copies it into the RAM again (after a test overwrote it: vocoder/py/ram_test.py); its state starts afresh
+ void vocoder_load(void);
+ 
++// One 9-byte AMBE frame as on air through `fn` on its 49 vocoder bits (one a byte), in place: the FEC taken off, `fn`
++// (DMR Enhanced Privacy's XOR, dmr_ep_glue.c), the FEC put back. false: the vocoder not loaded (another overlay's
++// owner), the frame untouched
++bool vocoderMapFrameBits(uint8_t *frame9, void (*fn)(void *ctx, uint8_t d49[49]), void *ctx);
++
+ // One 9-byte AMBE frame -> 160 samples / 160 samples -> one frame (one frame of delay), the vocoder loaded
+ void vocoderDecodeFrame(const uint8_t *in9, int16_t *pcm);
+ // D-STAR's AMBE 3600x2400: a voice frame's 9 bytes as on air -> 160 samples (the same decoder's state)
+diff -ruN a/src/services/codeplug.h b/src/services/codeplug.h
+--- a/src/services/codeplug.h	2026-12-21 07:51:03.130031765 +0000
++++ b/src/services/codeplug.h	2026-12-21 07:51:03.447981692 +0000
+@@ -141,10 +141,25 @@
+ #define CODEPLUG_FLAG3_NXDN96    0x02
+ #define CODEPLUG_FLAG3_YSF_VW    0x04
+ #define CODEPLUG_FLAG4_RX_ONLY   0x04
++// DMR Enhanced Privacy (docs/dmr-ep.md): the key slot (0 - 7, the custom data block CUSTOM_DATA_TYPE_DMR_KEYS) a DMR
++// channel transmits with, in flag3: bit 3 on, the slot in bits 4 - 6, bit 7 a tag (a channel of another CPS with
++// those bits otherwise set is not one). The CPS writes it
++#define CODEPLUG_FLAG3_EP        0x08
++#define CODEPLUG_FLAG3_EP_SLOT   0x70
++#define CODEPLUG_FLAG3_EP_TAG    0x80
++#define CODEPLUG_EP_SLOT_NONE    (-1)
+ static inline bool codeplug_channel_p25_trunk(const codeplug_channel_t *channel)
+ {
+     return (channel->mode == CODEPLUG_MODE_P25) && (channel->flag3 & CODEPLUG_FLAG3_P25_TRUNK);
+ }
++static inline int codeplug_channel_ep_slot(const codeplug_channel_t *channel)
++{
++    if ((channel->mode != CODEPLUG_MODE_DMR) ||
++        ((channel->flag3 & (CODEPLUG_FLAG3_EP | CODEPLUG_FLAG3_EP_TAG)) != (CODEPLUG_FLAG3_EP | CODEPLUG_FLAG3_EP_TAG))) {
++        return CODEPLUG_EP_SLOT_NONE;
++    }
++    return (channel->flag3 & CODEPLUG_FLAG3_EP_SLOT) >> 4;
++}
+ static inline bool codeplug_channel_nxdn96(const codeplug_channel_t *channel)
+ {
+     return (channel->mode == CODEPLUG_MODE_NXDN) && (channel->flag3 & CODEPLUG_FLAG3_NXDN96);
+diff -ruN a/src/services/custom_data.h b/src/services/custom_data.h
+--- a/src/services/custom_data.h	2026-12-21 07:51:03.130278823 +0000
++++ b/src/services/custom_data.h	2026-12-21 07:51:03.448021713 +0000
+@@ -52,6 +52,7 @@
+ #define CUSTOM_DATA_TYPE_LANGUAGE        0x44540008 // language.c: the language code
+ #define CUSTOM_DATA_TYPE_P25_LOCKOUTS    0x44540009 // p25_lockouts.c: the talk groups locked out for good
+ #define CUSTOM_DATA_TYPE_DSTAR           0x4454000A // dstar_radio.c: the D-STAR settings (dstar_radio.h)
++#define CUSTOM_DATA_TYPE_DMR_KEYS        0x4454000B // dmr_ep_glue.c: the DMR Enhanced Privacy keys (dmr_ep_glue.h)
+ #define CUSTOM_DATA_TYPE_MENU_PLACES     0x4D454E55 // list.c ("MENU")
+ 
+ uint32_t custom_data_find(uint32_t type, uint32_t *length);                  // the data address in the window; 0: none
+diff -ruN a/src/services/dmr_ep.c b/src/services/dmr_ep.c
+--- a/src/services/dmr_ep.c	1970-01-01 00:00:00.000000000 +0000
++++ b/src/services/dmr_ep.c	2026-12-21 07:51:03.455357583 +0000
+@@ -0,0 +1,382 @@
++// DMR Enhanced Privacy: see dmr_ep.h (read its note on the sources first)
++#include <string.h>
++
++#include "dmr_ep.h"
++
++void dmr_ep_rc4(const uint8_t *key, size_t key_len, size_t drop, uint8_t *out, size_t n)
++{
++    uint8_t s[256], i = 0, j = 0, t;
++
++    for (int k = 0; k < 256; k++) {
++        s[k] = (uint8_t)k;
++    }
++    for (int k = 0; k < 256; k++) {
++        j = (uint8_t)(j + s[k] + key[(size_t)k % key_len]);
++        t = s[k];
++        s[k] = s[j];
++        s[j] = t;
++    }
++    i = j = 0;
++    for (size_t c = 0; c < drop + n; c++) {
++        i++;
++        j = (uint8_t)(j + s[i]);
++        t = s[i];
++        s[i] = s[j];
++        s[j] = t;
++        if (c >= drop) {
++            out[c - drop] = s[(uint8_t)(s[i] + s[j])];
++        }
++    }
++}
++
++static void make_keystream(dmr_ep_t *ep)
++{
++    memset(ep->ks, 0, sizeof(ep->ks));
++    if (ep->alg == DMR_EP_ARC4) {
++        uint8_t k[9];
++
++        memcpy(k, ep->key, DMR_EP_KEY_BYTES);
++        for (int i = 0; i < 4; i++) {
++            k[5 + i] = (uint8_t)(ep->mi >> (24 - 8 * i));
++        }
++        dmr_ep_rc4(k, sizeof(k), 256, ep->ks, 7 * DMR_EP_FRAMES);
++    } else if (ep->alg == DMR_EP_ARC4_HYTERA) {
++        uint8_t raw[111], mi5[5];
++
++        dmr_ep_rc4(ep->key, DMR_EP_KEY_BYTES, 0, raw, sizeof(raw));
++        for (int i = 0; i < 5; i++) {
++            mi5[i] = (uint8_t)(ep->mi >> (32 - 8 * i));
++        }
++        for (size_t i = 0; i < sizeof(raw); i++) {
++            ep->ks[i] = raw[i] ^ ep->key[i % 5] ^ mi5[i % 5];
++        }
++    }
++}
++
++void dmr_ep_init(dmr_ep_t *ep, uint8_t alg, const uint8_t key[DMR_EP_KEY_BYTES], uint64_t mi)
++{
++    ep->alg = alg;
++    memcpy(ep->key, key, DMR_EP_KEY_BYTES);
++    ep->mi = (alg == DMR_EP_ARC4_HYTERA) ? (mi & 0xFFFFFFFFFFULL) : (mi & 0xFFFFFFFFULL);
++    make_keystream(ep);
++}
++
++uint32_t dmr_ep_mi_next_arc4(uint32_t mi)
++{
++    // C(x) = x^32 + x^4 + x^2 + 1, run 32 steps: the superframe's step
++    for (int i = 0; i < 32; i++) {
++        uint32_t bit = ((mi >> 31) ^ (mi >> 3) ^ (mi >> 1)) & 1u;
++        mi = (mi << 1) | bit;
++    }
++    return mi;
++}
++
++uint64_t dmr_ep_mi_next_hytera(uint64_t mi)
++{
++    static const uint8_t taps[5] = {0x12, 0x24, 0x48, 0x22, 0x14};
++    uint8_t b[5];
++    uint64_t r = 0;
++
++    for (int i = 0; i < 5; i++) {
++        b[i] = (uint8_t)(mi >> (32 - 8 * i));
++    }
++    for (int i = 0; i < 5; i++) { // each byte on its own: shifted left, its top bit back in at the bottom
++        uint8_t top = (uint8_t)(b[i] >> 7);
++
++        b[i] = (uint8_t)(b[i] << 1);
++        if (top) {
++            b[i] ^= taps[i];
++        }
++        b[i] |= top;
++        r = (r << 8) | b[i];
++    }
++    return r;
++}
++
++void dmr_ep_next_superframe(dmr_ep_t *ep)
++{
++    if (ep->alg == DMR_EP_ARC4) {
++        ep->mi = dmr_ep_mi_next_arc4((uint32_t)ep->mi);
++    } else if (ep->alg == DMR_EP_ARC4_HYTERA) {
++        ep->mi = dmr_ep_mi_next_hytera(ep->mi);
++    }
++    make_keystream(ep);
++}
++
++void dmr_ep_xor_frame(const dmr_ep_t *ep, unsigned frame, uint8_t d49[49])
++{
++    unsigned first;
++
++    if (frame >= DMR_EP_FRAMES) {
++        return;
++    }
++    if (ep->alg == DMR_EP_ARC4) {
++        first = frame * 56; // 7 bytes a frame, the last 7 bits unused
++    } else if (ep->alg == DMR_EP_ARC4_HYTERA) {
++        first = frame * 49;
++    } else {
++        return;
++    }
++    for (unsigned i = 0; i < 49; i++) {
++        unsigned b = first + i;
++
++        d49[i] ^= (uint8_t)((ep->ks[b >> 3] >> (7 - (b & 7))) & 1u);
++    }
++}
++
++// ---- the IV in the voice ----
++
++uint8_t dmr_ep_crc4(uint32_t iv)
++{
++    uint8_t crc = 0;
++
++    for (int i = 31; i >= 0; i--) {
++        uint8_t in = (uint8_t)((iv >> i) & 1u), top = (uint8_t)((crc >> 3) & 1u);
++
++        crc = (uint8_t)((crc << 1) & 0xF);
++        if (top ^ in) {
++            crc ^= 0x3; // x^4 + x + 1
++        }
++    }
++    return (uint8_t)(crc ^ 0xF);
++}
++
++static unsigned popcount32(uint32_t v)
++{
++    unsigned n = 0;
++
++    for (; v; v &= v - 1) {
++        n++;
++    }
++    return n;
++}
++
++static unsigned parity(uint32_t v)
++{
++    v ^= v >> 16;
++    v ^= v >> 8;
++    v ^= v >> 4;
++    v ^= v >> 2;
++    v ^= v >> 1;
++    return v & 1u;
++}
++
++// The 12 parity bits of a Golay (24,12) word of 12 data bits: the 11 of the cyclic (23,12) code (generator
++// x^11+x^10+x^6+x^5+x^4+x^2+1), then the overall even parity
++static uint16_t golay_parity(uint16_t d)
++{
++    uint32_t v = (uint32_t)d << 11;
++    uint16_t p;
++
++    for (int i = 22; i >= 11; i--) {
++        if (v & (1u << i)) {
++            v ^= (uint32_t)0xC75 << (i - 11);
++        }
++    }
++    p = (uint16_t)(v & 0x7FF);
++    return (uint16_t)((p << 1) | (parity(d) ^ parity(p)));
++}
++
++// What the radios measured send (RadioFoundry's on-air work on AES calls, docs/spec/dmr-voice.md 5.1): parity bits 9 and 0
++// of the word are toggled when the data word masked with 0x0DC has odd parity
++static uint16_t golay_parity_air(uint16_t d)
++{
++    uint16_t p = golay_parity(d);
++
++    if (parity(d & 0x0DCu)) {
++        p ^= 0x201;
++    }
++    return p;
++}
++
++// The word nearest to (d, p) in one parity form: its distance, or 99 when two words are equally near
++static unsigned golay_nearest(uint16_t d, uint16_t p, uint16_t (*parity_of)(uint16_t), uint16_t *word)
++{
++    unsigned best = 99;
++    bool tie = false;
++
++    for (uint32_t c = 0; c < 4096; c++) {
++        unsigned dist = popcount32(c ^ d) + popcount32((uint32_t)(parity_of((uint16_t)c) ^ p));
++
++        if (dist < best) {
++            best = dist;
++            *word = (uint16_t)c;
++            tie = false;
++        } else if (dist == best) {
++            tie = true;
++        }
++    }
++    return tie ? 99 : best;
++}
++
++// The radios' form (minimum distance 6: 2 errors are always corrected, 3 mostly) or the plain Golay (distance 8: 3).
++// The nearer form wins, equal is no answer; the CRC-4 behind it is the last check
++static bool golay_decode(uint16_t d, uint16_t p, uint16_t *out)
++{
++    uint16_t wa = 0, wp = 0;
++    unsigned da = golay_nearest(d, p, golay_parity_air, &wa), dp = golay_nearest(d, p, golay_parity, &wp);
++
++    if (da > 3 && dp > 3) {
++        return false;
++    }
++    if (da < dp || (da == dp && wa == wp)) {
++        *out = wa;
++        return true;
++    }
++    if (dp < da) {
++        *out = wp;
++        return true;
++    }
++    return false; // equally near, two different words
++}
++
++static void put_nibble(uint8_t d49[49], unsigned v)
++{
++    d49[48] = (uint8_t)((v >> 3) & 1u);
++    d49[47] = (uint8_t)((v >> 2) & 1u);
++    d49[46] = (uint8_t)((v >> 1) & 1u);
++    d49[45] = (uint8_t)(v & 1u);
++}
++
++static unsigned get_nibble(const uint8_t d49[49])
++{
++    return ((unsigned)(d49[48] & 1u) << 3) | ((unsigned)(d49[47] & 1u) << 2) | ((unsigned)(d49[46] & 1u) << 1) | (d49[45] & 1u);
++}
++
++// Burst b (0..5, A..F), frame k (0..2) of it is frame 3 * b + k. The word of position k is 12 bits of the 36 (IV and
++// CRC-4) and its Golay parity; burst b sends the nibble of that 24-bit word a burst (A the top), so A..C carry the data
++// and D..F the parity
++void dmr_ep_iv_embed_frame(uint32_t iv, unsigned burst, unsigned k, uint8_t d49[49])
++{
++    uint64_t vec = ((uint64_t)iv << 4) | dmr_ep_crc4(iv);
++    uint16_t w;
++    uint32_t word;
++
++    if (burst > 5 || k > 2) {
++        return;
++    }
++    w = (uint16_t)((vec >> (24 - 12 * k)) & 0xFFF);
++    word = ((uint32_t)w << 12) | golay_parity_air(w);
++    put_nibble(d49, (word >> (4 * (5 - burst))) & 0xF);
++}
++
++void dmr_ep_iv_embed(uint32_t iv, uint8_t d49[DMR_EP_FRAMES][49])
++{
++    for (unsigned b = 0; b < 6; b++) {
++        for (unsigned k = 0; k < 3; k++) {
++            dmr_ep_iv_embed_frame(iv, b, k, d49[3 * b + k]);
++        }
++    }
++}
++
++bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv)
++{
++    uint64_t vec = 0, par = 0, fixed = 0;
++
++    for (int k = 0; k < 3; k++) {
++        for (int b = 0; b < 3; b++) {
++            int n = 3 * k + b;
++
++            vec |= (uint64_t)get_nibble(d49[3 * b + k]) << (32 - 4 * n);
++            par |= (uint64_t)get_nibble(d49[3 * (b + 3) + k]) << (32 - 4 * n);
++        }
++    }
++    for (int j = 0; j < 3; j++) {
++        uint16_t w;
++
++        if (!golay_decode((uint16_t)((vec >> (24 - 12 * j)) & 0xFFF), (uint16_t)((par >> (24 - 12 * j)) & 0xFFF), &w)) {
++            return false;
++        }
++        fixed = (fixed << 12) | w;
++    }
++    if ((fixed & 0xF) != dmr_ep_crc4((uint32_t)(fixed >> 4))) {
++        return false;
++    }
++    *iv = (uint32_t)(fixed >> 4);
++    return true;
++}
++
++// ---- burst F's field ----
++
++// Hamming (15,11,3), ETSI TS 102 361-1 B.3.5: the parity bits from the data bits d0 (first) .. d10
++static unsigned hamming15113(unsigned data)
++{
++    unsigned d[11], p;
++
++    for (int i = 0; i < 11; i++) {
++        d[i] = (data >> (10 - i)) & 1u;
++    }
++    p = ((d[0] ^ d[1] ^ d[2] ^ d[3] ^ d[5] ^ d[7] ^ d[8]) << 3) | ((d[1] ^ d[2] ^ d[3] ^ d[4] ^ d[6] ^ d[8] ^ d[9]) << 2) |
++        ((d[2] ^ d[3] ^ d[4] ^ d[5] ^ d[7] ^ d[9] ^ d[10]) << 1) | (d[0] ^ d[1] ^ d[2] ^ d[4] ^ d[6] ^ d[7] ^ d[10]);
++    return (data << 4) | p;
++}
++
++uint32_t dmr_ep_burst_f_field(uint8_t alg, uint8_t key_id)
++{
++    unsigned cw = hamming15113(((unsigned)key_id << 3) | (alg & 7u)), row = (cw << 1) | parity(cw);
++    uint32_t field = 0;
++
++    for (int j = 0; j < 16; j++) { // each row bit twice, at index 2j and 2j + 1 times 17 mod 32 (B.3)
++        uint32_t bit = (row >> (15 - j)) & 1u;
++
++        field |= bit << (31 - ((2 * j * 17) % 32));
++        field |= bit << (31 - (((2 * j + 1) * 17) % 32));
++    }
++    return field;
++}
++
++// ---- the PI header ----
++
++static uint8_t pi_checksum(const uint8_t pi[10])
++{
++    uint8_t sum = 0;
++
++    for (int i = 0; i < 9; i++) {
++        sum = (uint8_t)(sum + pi[i]);
++    }
++    return (uint8_t)(0x100 - sum);
++}
++
++bool dmr_ep_pi_parse(const uint8_t pi[10], dmr_ep_pi_t *out)
++{
++    memset(out, 0, sizeof(*out));
++    if (pi[1] == DMR_EP_MFID_ARC4 && (pi[0] == DMR_EP_ALG_ARC4 || pi[0] == 0x01)) {
++        out->alg = DMR_EP_ARC4;
++        out->key_id = pi[2];
++        out->mi = ((uint32_t)pi[3] << 24) | ((uint32_t)pi[4] << 16) | ((uint32_t)pi[5] << 8) | pi[6];
++        out->dst = ((uint32_t)pi[7] << 16) | ((uint32_t)pi[8] << 8) | pi[9];
++        return true;
++    }
++    if (pi[1] == DMR_EP_MFID_HYTERA && pi[0] == DMR_EP_ALG_HYTERA && pi[9] == pi_checksum(pi)) {
++        out->alg = DMR_EP_ARC4_HYTERA;
++        out->key_id = pi[2];
++        for (int i = 0; i < 5; i++) {
++            out->mi = (out->mi << 8) | pi[3 + i];
++        }
++        return true;
++    }
++    return false;
++}
++
++void dmr_ep_pi_build(const dmr_ep_pi_t *in, uint8_t pi[10])
++{
++    memset(pi, 0, 10);
++    pi[2] = in->key_id;
++    if (in->alg == DMR_EP_ARC4_HYTERA) {
++        pi[0] = DMR_EP_ALG_HYTERA;
++        pi[1] = DMR_EP_MFID_HYTERA;
++        for (int i = 0; i < 5; i++) {
++            pi[3 + i] = (uint8_t)(in->mi >> (32 - 8 * i));
++        }
++        pi[9] = pi_checksum(pi);
++    } else {
++        pi[0] = DMR_EP_ALG_ARC4;
++        pi[1] = DMR_EP_MFID_ARC4;
++        for (int i = 0; i < 4; i++) {
++            pi[3 + i] = (uint8_t)(in->mi >> (24 - 8 * i));
++        }
++        pi[7] = (uint8_t)(in->dst >> 16);
++        pi[8] = (uint8_t)(in->dst >> 8);
++        pi[9] = (uint8_t)in->dst;
++    }
++}
+diff -ruN a/src/services/dmr_ep.h b/src/services/dmr_ep.h
+--- a/src/services/dmr_ep.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/services/dmr_ep.h	2026-12-21 07:51:03.455346296 +0000
+@@ -0,0 +1,95 @@
++/*
++ * DMR Enhanced Privacy (ARC4, 40-bit key): the cipher and the on-air fields, no OS, no hardware, also built on the PC
++ * (tests/firmware/dmr_ep_test.c). License: as the rest of OpenDMR (see LICENSE).
++ *
++ * Two flavours, both XOR a keystream into the 49 vocoder bits of each AMBE+2 frame (before the FEC, after it on
++ * receive: ambe_decode_frame() / ambe_encode_frame() of vocoder/c/ambe give and take those 49 bits):
++ *
++ *   DMR_EP_ARC4         Motorola / DMR Association "Enhanced Privacy": PI header MFID 0x10, ALG 0x21. RC4 over
++ *                       key (5 bytes) || MI (4 bytes), the first 256 output bytes dropped, then 7 bytes a frame
++ *                       (the 49 bits and 7 unused), 18 frames a superframe; the MI steps by an LFSR every superframe.
++ *   DMR_EP_ARC4_HYTERA  Hytera "Enhanced": PI header MFID 0x68, ALG 0x02, a 40-bit MI. RC4 over the key alone, no
++ *                       drop, each output byte XOR key[i % 5] XOR MI[i % 5]; the 49 bits of each frame follow
++ *                       each other (nothing skipped).
++ *
++ * SOURCES, READ THIS: neither is in a public specification (Motorola's is under NDA; see also US 8,422,679). The
++ * formats here were taken from what the community found on the air (the behaviour of DSD-FME's decoder, studied as a
++ * description of the format only: none of its code is here) and the keystream, MI steps, IV fields and checksums are
++ * checked against that behaviour in tests/firmware/test_dmr_ep.py; the IV, burst F field and PI header facts are also
++ * those RadioFoundry (MIT) measured on air for AES-256 on the same chip (docs/spec/dmr-voice.md 5.1). They have NOT been checked against a Motorola or
++ * a Hytera radio: do that before relying on any of it (docs/dmr-ep.md).
++ */
++#ifndef DMR_EP_H
++#define DMR_EP_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#define DMR_EP_KEY_BYTES 5
++#define DMR_EP_FRAMES    18   // AMBE frames in a voice superframe: 6 bursts of 3
++#define DMR_EP_KS_BYTES  126  // the most a superframe uses (ARC4: 18 x 7; Hytera: 111)
++
++enum { DMR_EP_NONE = 0, DMR_EP_ARC4, DMR_EP_ARC4_HYTERA };
++
++#define DMR_EP_MFID_ARC4   0x10
++#define DMR_EP_ALG_ARC4    0x21  // the PI header's algorithm byte (0x01 also seen: a vendor without the 0x20 bit)
++#define DMR_EP_MFID_HYTERA 0x68
++#define DMR_EP_ALG_HYTERA  0x02
++
++typedef struct {
++    uint8_t alg;                 // DMR_EP_*
++    uint8_t key[DMR_EP_KEY_BYTES];
++    uint64_t mi;                 // this superframe's: 32 bits (ARC4), 40 (Hytera)
++    uint8_t ks[DMR_EP_KS_BYTES]; // this superframe's keystream
++} dmr_ep_t;
++
++// Plain RC4: n bytes of keystream after dropping `drop`
++void dmr_ep_rc4(const uint8_t *key, size_t key_len, size_t drop, uint8_t *out, size_t n);
++
++// A call's first superframe: the key and the MI of the PI header (or of the embedded IV for a late entry)
++void dmr_ep_init(dmr_ep_t *ep, uint8_t alg, const uint8_t key[DMR_EP_KEY_BYTES], uint64_t mi);
++// The next superframe (after burst F): the MI stepped, the keystream made again. Call it also for a superframe
++// that was lost, to stay in step
++void dmr_ep_next_superframe(dmr_ep_t *ep);
++// XOR frame 0..17 of the superframe's keystream into its 49 vocoder bits (one a byte, 0 / 1): encrypts and decrypts.
++// The IV bits (dmr_ep_iv_embed()) are not special here
++void dmr_ep_xor_frame(const dmr_ep_t *ep, unsigned frame, uint8_t d49[49]);
++
++uint32_t dmr_ep_mi_next_arc4(uint32_t mi);
++uint64_t dmr_ep_mi_next_hytera(uint64_t mi);
++
++// The IV carried in the voice itself (a late entry's way in; the radios measured send it in every superframe): the
++// NEXT superframe's MI (dmr_ep_mi_next_arc4() of this one's), in the last 4 of each frame's 49 bits (d49[45..48],
++// d49[48] first; on air bits 71, 67, 63, 59 of the 72) of the 18 frames. 32 bits and a CRC-4 (x^4+x+1, inverted), cut
++// in 3 words of 12 bits, the word of frame position k (0..2) a Golay (24,12) word sent a nibble a burst, A (top) to F.
++// The radios' words differ from the plain code in parity bits 9 and 0 (golay_parity_air in dmr_ep.c; measured on AES
++// calls: assumed the same for ARC4). iv_embed overwrites those bits (after the encryption); iv_extract takes either
++// form, corrects 2 errors a word (3 of the plain form) and checks the CRC
++void dmr_ep_iv_embed(uint32_t iv, uint8_t d49[DMR_EP_FRAMES][49]);
++// The same one frame at a time (frame k 0..2 of burst 0..5 = A..F), as a transmitter has them: no superframe buffer
++void dmr_ep_iv_embed_frame(uint32_t iv, unsigned burst, unsigned k, uint8_t d49[49]);
++bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv);
++uint8_t dmr_ep_crc4(uint32_t iv);
++
++// Burst F's 32-bit embedded field of an encrypted over: the algorithm's low 3 bits and the key id, Hamming (15,11,3)
++// coded, in every superframe, for a late entry. Another make of radio played the first superframe and then noise
++// without it (RadioFoundry, on air). The first bit on air is bit 31. HR_C7000: its 4 bytes (bit 31 first) go to TX RAM
++// 0x29..0x2C and VOICE_EMB_CTRL is 0 instead of 2, before the transmission starts
++uint32_t dmr_ep_burst_f_field(uint8_t alg, uint8_t key_id);
++
++// The PI header's 10 data bytes (its CRC-16 is the layer 2's):
++//   [0] algorithm [1] MFID [2] key id [3..6] MI (Hytera: [3..7], 40 bits) [7..9] destination (Hytera: [8] spare,
++//   [9] the checksum: the two's complement of the sum of [0..8])
++typedef struct {
++    uint8_t alg;     // DMR_EP_*
++    uint8_t key_id;
++    uint64_t mi;
++    uint32_t dst;    // 24 bits (ARC4 only)
++} dmr_ep_pi_t;
++
++// false: not an Enhanced Privacy we do (another MFID or algorithm, or a Hytera checksum that is wrong)
++bool dmr_ep_pi_parse(const uint8_t pi[10], dmr_ep_pi_t *out);
++void dmr_ep_pi_build(const dmr_ep_pi_t *in, uint8_t pi[10]);
++
++#endif
+Binary files a/tests/__pycache__/conftest.cpython-312-pytest-9.2.0.pyc and b/tests/__pycache__/conftest.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_afrx_clock.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_afrx_clock.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_custom_data.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_custom_data.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_datetime_uptime.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_datetime_uptime.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_dmr_sms.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_dmr_sms.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_flash_batch.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_flash_batch.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_gpio.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_gpio.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_layout_fit.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_layout_fit.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_m17_sms.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_m17_sms.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_nxdn_tx.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_nxdn_tx.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_power_off_menu.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_power_off_menu.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/firmware/__pycache__/test_radio_fsm.cpython-312-pytest-9.2.0.pyc and b/tests/firmware/__pycache__/test_radio_fsm.cpython-312-pytest-9.2.0.pyc differ
+diff -ruN a/tests/firmware/dmr_ep_glue_test.c b/tests/firmware/dmr_ep_glue_test.c
+--- a/tests/firmware/dmr_ep_glue_test.c	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/firmware/dmr_ep_glue_test.c	2026-12-21 07:51:03.457417485 +0000
+@@ -0,0 +1,277 @@
++// src/dmr/dmr_ep_glue.c: the receiver's state (LC, PI header, keys, burst numbers, a lost burst F) with the vocoder's
++// frame layer replaced by 49 bits packed in a frame's first 7 bytes
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "codeplug.h"
++#include "custom_data.h"
++#include "dmr_ep.h"
++#include "dmr_ep_glue.h"
++#include "vocoder.h"
++
++static int fails;
++
++#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++bool vocoderMapFrameBits(uint8_t *f, void (*fn)(void *ctx, uint8_t d49[49]), void *ctx)
++{
++    uint8_t d[49];
++
++    for (int i = 0; i < 49; i++) {
++        d[i] = (uint8_t)((f[i >> 3] >> (7 - (i & 7))) & 1u);
++    }
++    fn(ctx, d);
++    memset(f, 0, 7);
++    for (int i = 0; i < 49; i++) {
++        f[i >> 3] |= (uint8_t)(d[i] << (7 - (i & 7)));
++    }
++    return true;
++}
++
++
++// The codeplug's key block, as the CPS writes it (tools/web/tests/test-ep-keys.mjs makes the same bytes): slot 0 ARC4
++// id 1 key 0123456789 "NET1", slot 2 Hytera id 3 key AABBCCDDEE "HYT", the others empty
++static const uint8_t block_fixture[DMR_EP_KEYS_BLOCK_LENGTH] = {
++    0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x23, 0x45, 0x67, 0x89, 0x4E, 0x45, 0x54, 0x31, 0x20,
++    0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x48, 0x59, 0x54, 0x20, 0x20,
++    0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++    0x00, 0x00, 0x00, 0x00
++};
++static bool block_present = true;
++static uint8_t block_bytes[DMR_EP_KEYS_BLOCK_LENGTH];
++
++bool custom_data_read(uint32_t type, uint8_t *data, uint32_t length)
++{
++    if (!block_present || type != CUSTOM_DATA_TYPE_DMR_KEYS || length != sizeof(block_bytes)) {
++        return false;
++    }
++    memcpy(data, block_bytes, length);
++    return true;
++}
++
++static uint32_t rng = 777;
++static uint32_t rnd(void)
++{
++    rng = rng * 1664525u + 1013904223u;
++    return rng >> 8;
++}
++
++typedef struct {
++    dmr_ep_t ep;
++    uint8_t plain[3][49];
++} tx_t;
++
++// burst seq (1..6) of the superframe the transmitter is at: its 3 frames encrypted, packed
++static void tx_burst(tx_t *t, unsigned seq, uint8_t out[27])
++{
++    memset(out, 0, 27);
++    for (unsigned i = 0; i < 3; i++) {
++        uint8_t d[49];
++
++        for (int b = 0; b < 49; b++) {
++            t->plain[i][b] = (uint8_t)(rnd() & 1);
++        }
++        memcpy(d, t->plain[i], 49);
++        dmr_ep_xor_frame(&t->ep, 3 * (seq - 1) + i, d);
++        for (int b = 0; b < 49; b++) {
++            out[9 * i + (b >> 3)] |= (uint8_t)(d[b] << (7 - (b & 7)));
++        }
++    }
++}
++
++static bool same_plain(const uint8_t burst[27], const tx_t *t)
++{
++    for (unsigned i = 0; i < 3; i++) {
++        for (int b = 0; b < 49; b++) {
++            if (((burst[9 * i + (b >> 3)] >> (7 - (b & 7))) & 1u) != t->plain[i][b]) {
++                return false;
++            }
++        }
++    }
++    return true;
++}
++
++static void send_pi(uint8_t alg, uint8_t key_id, uint64_t mi)
++{
++    uint8_t pi[10];
++    dmr_ep_pi_t p = {alg, key_id, mi, 0x000001};
++
++    dmr_ep_pi_build(&p, pi);
++    dmrEpRxPiHeader(pi);
++}
++
++static void call(uint8_t alg, const uint8_t key[5], uint64_t mi, int superframes, int lose_f_in)
++{
++    tx_t t;
++    uint8_t burst[27];
++
++    dmr_ep_init(&t.ep, alg, key, mi);
++    for (int sf = 0; sf < superframes; sf++) {
++        for (unsigned seq = 1; seq <= 6; seq++) {
++            tx_burst(&t, seq, burst);
++            if (seq == 6) {
++                dmr_ep_next_superframe(&t.ep);
++                if (sf == lose_f_in) {
++                    continue; // burst F not received
++                }
++            }
++            CHECK(dmrEpRxBurst(burst, (uint8_t)seq));
++            CHECK(same_plain(burst, &t));
++        }
++    }
++}
++
++int main(void)
++{
++    const uint8_t key[5] = {0x01, 0x23, 0x45, 0x67, 0x89}, other[5] = {9, 9, 9, 9, 9};
++    uint8_t clear[27], copy[27];
++    const uint8_t lc_enc[9] = {0x00, 0x10, 0x40, 0, 0, 1, 0, 0x12, 0x34}, lc_clear[9] = {0x00, 0x00, 0x00, 0, 0, 1, 0, 0x12, 0x34};
++
++    for (int i = 0; i < 27; i++) {
++        clear[i] = (uint8_t)rnd();
++    }
++
++    // a channel's key slot, the bits the CPS writes (test-ep-keys.mjs: slot 3 is 0xB8)
++    {
++        codeplug_channel_t c;
++
++        memset(&c, 0, sizeof(c));
++        c.mode = CODEPLUG_MODE_DMR;
++        c.flag3 = 0xB8;
++        CHECK(codeplug_channel_ep_slot(&c) == 3);
++        c.flag3 = 0xF8;
++        CHECK(codeplug_channel_ep_slot(&c) == 7);
++        c.flag3 = 0x88;
++        CHECK(codeplug_channel_ep_slot(&c) == 0);
++        c.flag3 = 0x80; // the tag alone, the bit alone, the bits of the other modes: no key
++        CHECK(codeplug_channel_ep_slot(&c) == CODEPLUG_EP_SLOT_NONE);
++        c.flag3 = 0x08;
++        CHECK(codeplug_channel_ep_slot(&c) == CODEPLUG_EP_SLOT_NONE);
++        c.flag3 = 0x07;
++        CHECK(codeplug_channel_ep_slot(&c) == CODEPLUG_EP_SLOT_NONE);
++        c.flag3 = 0xB8;
++        c.mode = CODEPLUG_MODE_P25;
++        CHECK(codeplug_channel_ep_slot(&c) == CODEPLUG_EP_SLOT_NONE);
++    }
++
++    // the keys of the codeplug: read at the first use
++    memcpy(block_bytes, block_fixture, sizeof(block_bytes));
++    {
++        uint8_t alg, id, k[5];
++        const uint8_t k0[5] = {0x01, 0x23, 0x45, 0x67, 0x89}, k2[5] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
++
++        CHECK(dmrEpKeysConfigured());
++        CHECK(dmrEpKeyForSlot(0, &alg, &id, k) && alg == DMR_EP_ARC4 && id == 1 && memcmp(k, k0, 5) == 0);
++        CHECK(!dmrEpKeyForSlot(1, &alg, &id, k));
++        CHECK(dmrEpKeyForSlot(2, &alg, &id, k) && alg == DMR_EP_ARC4_HYTERA && id == 3 && memcmp(k, k2, 5) == 0);
++        CHECK(!dmrEpKeyForSlot(8, &alg, &id, k));
++        // a call decrypted with the codeplug's keys, none set from the code
++        dmrEpRxReset();
++        send_pi(DMR_EP_ARC4, 1, 0xCAFEBABE);
++        call(DMR_EP_ARC4, k0, 0xCAFEBABE, 3, -1);
++        dmrEpRxReset();
++        send_pi(DMR_EP_ARC4_HYTERA, 3, 0x0102030405ULL);
++        call(DMR_EP_ARC4_HYTERA, k2, 0x0102030405ULL, 2, -1);
++        // a block that is no good: no keys, not configured; none at all: the same
++        block_bytes[0] = 2;
++        CHECK(!dmrEpKeysLoad() && !dmrEpKeysConfigured() && !dmrEpKeyForSlot(0, &alg, &id, k));
++        block_present = false;
++        CHECK(!dmrEpKeysLoad() && !dmrEpKeysConfigured());
++        block_present = true;
++        memcpy(block_bytes, block_fixture, sizeof(block_bytes));
++        block_bytes[4] = 9; // an algorithm we do not know: that slot is empty
++        CHECK(dmrEpKeysLoad() && !dmrEpKeyForSlot(0, &alg, &id, k) && dmrEpKeyForSlot(2, &alg, &id, k));
++    }
++    memcpy(copy, clear, 27);
++
++    // a clear call: untouched
++    dmrEpRxReset();
++    dmrEpRxLc(lc_clear);
++    CHECK(!dmrEpRxIsEncrypted());
++    CHECK(dmrEpRxBurst(copy, 1) && memcmp(copy, clear, 27) == 0);
++
++    // encrypted (the LC says so), no PI header yet or no key: nothing to play
++    dmrEpKeyClearAll();
++    dmrEpRxReset();
++    dmrEpRxLc(lc_enc);
++    CHECK(dmrEpRxIsEncrypted());
++    CHECK(!dmrEpRxBurst(copy, 1));
++    send_pi(DMR_EP_ARC4, 7, 0xDEADBEEF);
++    CHECK(!dmrEpRxBurst(copy, 1)); // no key for id 7
++
++    // the key arrives: the next call decrypts, over several superframes
++    CHECK(dmrEpKeySet(DMR_EP_ARC4, 7, key));
++    dmrEpRxReset();
++    dmrEpRxLc(lc_enc);
++    send_pi(DMR_EP_ARC4, 7, 0xDEADBEEF);
++    call(DMR_EP_ARC4, key, 0xDEADBEEF, 4, -1);
++
++    // a PI header sent again in the middle of the call does not restart the MI
++    dmrEpRxReset();
++    send_pi(DMR_EP_ARC4, 7, 0x0BADC0DE);
++    {
++        tx_t t;
++        uint8_t b[27];
++
++        dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0x0BADC0DE);
++        for (unsigned seq = 1; seq <= 6; seq++) {
++            tx_burst(&t, seq, b);
++            CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
++        }
++        dmr_ep_next_superframe(&t.ep);
++        send_pi(DMR_EP_ARC4, 7, 0x0BADC0DE); // again
++        for (unsigned seq = 1; seq <= 6; seq++) {
++            tx_burst(&t, seq, b);
++            CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
++        }
++    }
++
++    // burst F lost in the second superframe: the MI steps all the same
++    dmrEpRxReset();
++    send_pi(DMR_EP_ARC4, 7, 0x12345678);
++    call(DMR_EP_ARC4, key, 0x12345678, 5, 1);
++
++    // another key id, the wrong key, an algorithm we do not do
++    dmrEpRxReset();
++    send_pi(DMR_EP_ARC4, 8, 0x11111111);
++    CHECK(!dmrEpRxBurst(copy, 1));
++    CHECK(dmrEpKeySet(DMR_EP_ARC4, 8, other));
++    dmrEpRxReset();
++    send_pi(DMR_EP_ARC4, 8, 0x11111111);
++    {
++        tx_t t;
++        uint8_t b[27];
++
++        dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0x11111111); // the transmitter has another key
++        tx_burst(&t, 1, b);
++        CHECK(dmrEpRxBurst(b, 1) && !same_plain(b, &t));
++    }
++    dmrEpRxReset();
++    {
++        uint8_t pi[10] = {0x25, 0x10, 7, 1, 2, 3, 4, 0, 0, 1}; // AES-256 (0x25): not ours
++
++        dmrEpRxPiHeader(pi);
++        CHECK(dmrEpRxIsEncrypted() && !dmrEpRxBurst(copy, 1));
++    }
++
++    // Hytera
++    CHECK(dmrEpKeySet(DMR_EP_ARC4_HYTERA, 3, key));
++    dmrEpRxReset();
++    send_pi(DMR_EP_ARC4_HYTERA, 3, 0x1122334455ULL);
++    call(DMR_EP_ARC4_HYTERA, key, 0x1122334455ULL, 3, -1);
++
++    // a call over: the next one starts clear again
++    dmrEpRxReset();
++    CHECK(!dmrEpRxIsEncrypted());
++    memcpy(copy, clear, 27);
++    CHECK(dmrEpRxBurst(copy, 2) && memcmp(copy, clear, 27) == 0);
++
++    printf(fails ? "dmr_ep_glue: %d FAILED\n" : "dmr_ep_glue: all passed\n", fails);
++    return fails ? 1 : 0;
++}
+diff -ruN a/tests/firmware/dmr_ep_test.c b/tests/firmware/dmr_ep_test.c
+--- a/tests/firmware/dmr_ep_test.c	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/firmware/dmr_ep_test.c	2026-12-21 07:51:03.457286168 +0000
+@@ -0,0 +1,200 @@
++// src/services/dmr_ep.c: the cipher, the MI steps, the IV in the voice and the PI header against reference values
++// (the keystreams and MI steps from the behaviour of an independent decoder, the CRC-4 and Golay parity from its
++// tables). Build: see test_dmr_ep.py
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "dmr_ep.h"
++
++static int fails;
++
++#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
++
++static int hexcmp(const uint8_t *p, const char *hex)
++{
++    char buf[3] = {0};
++
++    for (size_t i = 0; hex[2 * i]; i++) {
++        buf[0] = hex[2 * i];
++        buf[1] = hex[2 * i + 1];
++        if (p[i] != (uint8_t)strtoul(buf, NULL, 16)) {
++            return 1;
++        }
++    }
++    return 0;
++}
++
++static unsigned frame_bits_to_bytes(const uint8_t d49[49], uint8_t out[7])
++{
++    memset(out, 0, 7);
++    for (int i = 0; i < 49; i++) {
++        out[i >> 3] |= (uint8_t)(d49[i] << (7 - (i & 7)));
++    }
++    return 0;
++}
++
++static uint32_t rng = 12345;
++static uint32_t rnd(void)
++{
++    rng = rng * 1664525u + 1013904223u;
++    return rng >> 8;
++}
++
++int main(void)
++{
++    const uint8_t key[5] = {0x01, 0x23, 0x45, 0x67, 0x89};
++    uint8_t buf[32];
++    dmr_ep_t ep;
++
++    // plain RC4 (the classic: key "Key", text "Plaintext"; RFC 6229, 40-bit key 0102030405)
++    dmr_ep_rc4((const uint8_t *)"Key", 3, 0, buf, 9);
++    {
++        const uint8_t pt[9] = {'P', 'l', 'a', 'i', 'n', 't', 'e', 'x', 't'};
++        uint8_t ct[9];
++
++        for (int i = 0; i < 9; i++) {
++            ct[i] = buf[i] ^ pt[i];
++        }
++        CHECK(hexcmp(ct, "BBF316E8D940AF0AD3") == 0);
++    }
++    {
++        const uint8_t k5[5] = {1, 2, 3, 4, 5};
++
++        dmr_ep_rc4(k5, 5, 0, buf, 16);
++        CHECK(hexcmp(buf, "B2396305F03DC027CCC3524A0A1118A8") == 0);
++    }
++
++    // ARC4 (Motorola): frames 0, 1 and 17 of the first superframe, the MI steps
++    dmr_ep_init(&ep, DMR_EP_ARC4, key, 0xDEADBEEF);
++    CHECK(hexcmp(ep.ks, "15E4261FF526D3") == 0);
++    CHECK(hexcmp(ep.ks + 7, "CF6AEDDDC31587") == 0);
++    CHECK(hexcmp(ep.ks + 119, "0BAB2AECBD83ED") == 0);
++    CHECK(dmr_ep_mi_next_arc4(0xDEADBEEF) == 0xD65FAFEB);
++    CHECK(dmr_ep_mi_next_arc4(0xD65FAFEB) == 0x8DFFBAFA);
++    dmr_ep_next_superframe(&ep);
++    CHECK(ep.mi == 0xD65FAFEB);
++
++    // Hytera Enhanced
++    dmr_ep_init(&ep, DMR_EP_ARC4_HYTERA, key, 0x1122334455ULL);
++    CHECK(hexcmp(ep.ks, "0B341509DD1874AA0E05C76E7C072495") == 0);
++    CHECK(hexcmp(ep.ks + 100, "BEA11890960504C5644648") == 0);
++    CHECK(dmr_ep_mi_next_hytera(0x1122334455ULL) == 0x22446688AAULL);
++
++    // frames: the bits come from the right bytes, and a second XOR gives the plain back
++    for (int alg = DMR_EP_ARC4; alg <= DMR_EP_ARC4_HYTERA; alg++) {
++        dmr_ep_init(&ep, (uint8_t)alg, key, 0xCAFEF00D);
++        for (unsigned f = 0; f < DMR_EP_FRAMES; f++) {
++            uint8_t plain[49], d[49], again[49], z[49] = {0}, kbits[7];
++
++            for (int i = 0; i < 49; i++) {
++                plain[i] = (uint8_t)(rnd() & 1);
++            }
++            memcpy(d, plain, 49);
++            dmr_ep_xor_frame(&ep, f, d);
++            memcpy(again, d, 49);
++            dmr_ep_xor_frame(&ep, f, again);
++            CHECK(memcmp(again, plain, 49) == 0);
++            dmr_ep_xor_frame(&ep, f, z); // zeros in: the keystream out
++            frame_bits_to_bytes(z, kbits);
++            if (alg == DMR_EP_ARC4) {
++                CHECK(memcmp(kbits, ep.ks + 7 * f, 6) == 0 && (kbits[6] & 0x80) == (ep.ks[7 * f + 6] & 0x80));
++            }
++        }
++    }
++    // Hytera's frames follow each other with nothing skipped: frame 1 starts at bit 49
++    dmr_ep_init(&ep, DMR_EP_ARC4_HYTERA, key, 0x1122334455ULL);
++    {
++        uint8_t z[49] = {0};
++
++        dmr_ep_xor_frame(&ep, 1, z);
++        CHECK(z[0] == ((ep.ks[6] >> 6) & 1u) && z[1] == ((ep.ks[6] >> 5) & 1u) && z[7] == ((ep.ks[7] >> 7) & 1u));
++    }
++
++    // the CRC-4 of the IV
++    CHECK(dmr_ep_crc4(0x00000000) == 0xF);
++    CHECK(dmr_ep_crc4(0xFFFFFFFF) == 0xA);
++    CHECK(dmr_ep_crc4(0xDEADBEEF) == 0x5);
++    CHECK(dmr_ep_crc4(0x12345678) == 0x9);
++
++    // the IV in the voice: the layout, then through errors
++    {
++        // as the radios send it (parity bits 9 and 0 of a word toggled by the data word: frames 9 and 15 differ from the plain code)
++        static const unsigned want[18] = {0xD, 0xD, 0xE, 0xE, 0xB, 0xF, 0xA, 0xE, 0x5, 0x3, 0x5, 0xC, 0x8, 0xE, 0xB, 0xD, 0x5, 0x3};
++        uint8_t d[DMR_EP_FRAMES][49], keep[DMR_EP_FRAMES][49];
++        uint32_t iv;
++
++        for (int f = 0; f < DMR_EP_FRAMES; f++) {
++            for (int i = 0; i < 49; i++) {
++                d[f][i] = (uint8_t)(rnd() & 1);
++            }
++        }
++        memcpy(keep, d, sizeof(d));
++        dmr_ep_iv_embed(0xDEADBEEF, d);
++        for (int f = 0; f < DMR_EP_FRAMES; f++) {
++            unsigned n = ((unsigned)d[f][48] << 3) | ((unsigned)d[f][47] << 2) | ((unsigned)d[f][46] << 1) | d[f][45];
++
++            CHECK(n == want[f]);
++            CHECK(memcmp(d[f], keep[f], 45) == 0); // nothing else touched
++        }
++        CHECK(dmr_ep_iv_extract(d, &iv) && iv == 0xDEADBEEF);
++
++        for (int trial = 0; trial < 300; trial++) {
++            uint8_t e[DMR_EP_FRAMES][49];
++            uint32_t v = ((uint32_t)rnd() << 16) ^ rnd();
++            int word = (int)(rnd() % 3), nerr = (int)(rnd() % 3); // up to 2 errors in one Golay word (the radios' form's limit)
++
++            memcpy(e, keep, sizeof(e));
++            dmr_ep_iv_embed(v, e);
++            for (int x = 0; x < nerr; x++) { // a data or a parity bit of that word (12 + 12 bits, 6 nibbles)
++                int nib = (int)(rnd() % 3) + 3 * word, par = (int)(rnd() & 1), bit = 45 + (int)(rnd() & 3);
++                int k = nib / 3, b = nib % 3, f = 3 * (b + (par ? 3 : 0)) + k;
++
++                // (nib is 3 * k + b with k the word: word = k)
++                e[f][bit] ^= 1;
++            }
++            CHECK(dmr_ep_iv_extract(e, &iv) && iv == v);
++        }
++    }
++
++    // burst F's field (algorithm low 3 bits, key id)
++    CHECK(dmr_ep_burst_f_field(1, 7) == 0x047F08BFu);
++    CHECK(dmr_ep_burst_f_field(5, 0xFF) == 0xEFAEDF5Du);
++    CHECK(dmr_ep_burst_f_field(1, 0) == 0x0415082Au);
++
++    // the radios' parity form and the plain one both read back, with errors on top of either
++    {
++        uint8_t d[DMR_EP_FRAMES][49];
++        uint32_t iv;
++
++        memset(d, 0, sizeof(d));
++        dmr_ep_iv_embed(0xDEADBEEF, d); // the air form: frames 9 and 15 carry the toggled parity
++        CHECK(dmr_ep_iv_extract(d, &iv) && iv == 0xDEADBEEF);
++        d[9][45] ^= 1; // an error in that word's data nibble and one in its parity
++        d[12][47] ^= 1;
++        CHECK(dmr_ep_iv_extract(d, &iv) && iv == 0xDEADBEEF);
++    }
++
++    // the PI header
++    {
++        uint8_t pi[10];
++        dmr_ep_pi_t in = {DMR_EP_ARC4, 0x07, 0xDEADBEEF, 0x123456}, out;
++
++        dmr_ep_pi_build(&in, pi);
++        CHECK(hexcmp(pi, "211007DEADBEEF123456") == 0);
++        CHECK(dmr_ep_pi_parse(pi, &out) && out.alg == DMR_EP_ARC4 && out.key_id == 7 && out.mi == 0xDEADBEEF && out.dst == 0x123456);
++
++        in.alg = DMR_EP_ARC4_HYTERA;
++        in.mi = 0x1122334455ULL;
++        dmr_ep_pi_build(&in, pi);
++        CHECK(pi[0] == 0x02 && pi[1] == 0x68 && pi[2] == 0x07 && hexcmp(pi + 3, "1122334455") == 0);
++        CHECK(dmr_ep_pi_parse(pi, &out) && out.alg == DMR_EP_ARC4_HYTERA && out.mi == 0x1122334455ULL);
++        pi[9] ^= 1; // a Hytera checksum that is wrong
++        CHECK(!dmr_ep_pi_parse(pi, &out));
++        pi[0] = 0x55; // not ours
++        CHECK(!dmr_ep_pi_parse(pi, &out));
++    }
++
++    printf(fails ? "dmr_ep: %d FAILED\n" : "dmr_ep: all passed\n", fails);
++    return fails ? 1 : 0;
++}
+diff -ruN a/tests/firmware/test_dmr_ep.py b/tests/firmware/test_dmr_ep.py
+--- a/tests/firmware/test_dmr_ep.py	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/firmware/test_dmr_ep.py	2026-12-21 07:51:03.457277016 +0000
+@@ -0,0 +1,18 @@
++"""src/services/dmr_ep.c (DMR Enhanced Privacy, ARC4 40-bit; Motorola and Hytera flavours) against reference values:
++the C test is tests/firmware/dmr_ep_test.c"""
++from testlib.cc import CProgram
++
++DMR_EP = CProgram('dmr_ep', sources=('tests/firmware/dmr_ep_test.c', 'src/services/dmr_ep.c'),
++                  includes=('src/services',))
++
++
++def test_dmr_ep(check_c):
++    check_c(DMR_EP)
++
++
++DMR_EP_GLUE = CProgram('dmr_ep_glue', sources=('tests/firmware/dmr_ep_glue_test.c', 'src/dmr/dmr_ep_glue.c',
++                                               'src/services/dmr_ep.c'), includes=('src/services', 'src/dmr'))
++
++
++def test_dmr_ep_glue(check_c):
++    check_c(DMR_EP_GLUE)
+Binary files a/tests/lib/testlib/__pycache__/__init__.cpython-312.pyc and b/tests/lib/testlib/__pycache__/__init__.cpython-312.pyc differ
+Binary files a/tests/lib/testlib/__pycache__/cc.cpython-312.pyc and b/tests/lib/testlib/__pycache__/cc.cpython-312.pyc differ
+Binary files a/tests/modules/__pycache__/test_p25.cpython-312-pytest-9.2.0.pyc and b/tests/modules/__pycache__/test_p25.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/selftest/__pycache__/conftest.cpython-312-pytest-9.2.0.pyc and b/tests/selftest/__pycache__/conftest.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/selftest/__pycache__/test_cc.cpython-312-pytest-9.2.0.pyc and b/tests/selftest/__pycache__/test_cc.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/selftest/__pycache__/test_need.cpython-312-pytest-9.2.0.pyc and b/tests/selftest/__pycache__/test_need.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/selftest/__pycache__/test_submodule.cpython-312-pytest-9.2.0.pyc and b/tests/selftest/__pycache__/test_submodule.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/tools/__pycache__/test_mkfont.cpython-312-pytest-9.2.0.pyc and b/tests/tools/__pycache__/test_mkfont.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tests/tools/__pycache__/test_release.cpython-312-pytest-9.2.0.pyc and b/tests/tools/__pycache__/test_release.cpython-312-pytest-9.2.0.pyc differ
+Binary files a/tools/fonts/__pycache__/mkfont.cpython-312.pyc and b/tools/fonts/__pycache__/mkfont.cpython-312.pyc differ
+Binary files a/tools/release/__pycache__/make_release.cpython-312.pyc and b/tools/release/__pycache__/make_release.cpython-312.pyc differ
+Binary files a/tools/release/__pycache__/test_make_release.cpython-312-pytest-9.2.0.pyc and b/tools/release/__pycache__/test_make_release.cpython-312-pytest-9.2.0.pyc differ

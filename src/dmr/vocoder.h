@@ -57,6 +57,11 @@ extern volatile uint32_t overlay_refused;
 // Copies it into the RAM again (after a test overwrote it: vocoder/py/ram_test.py); its state starts afresh
 void vocoder_load(void);
 
+// One 9-byte AMBE frame as on air through `fn` on its 49 vocoder bits (one a byte), in place: the FEC taken off, `fn`
+// (DMR Enhanced Privacy's XOR, dmr_ep_glue.c), the FEC put back. false: the vocoder not loaded (another overlay's
+// owner), the frame untouched
+bool vocoderMapFrameBits(uint8_t *frame9, void (*fn)(void *ctx, uint8_t d49[49]), void *ctx);
+
 // One 9-byte AMBE frame -> 160 samples / 160 samples -> one frame (one frame of delay), the vocoder loaded
 void vocoderDecodeFrame(const uint8_t *in9, int16_t *pcm);
 // D-STAR's AMBE 3600x2400: a voice frame's 9 bytes as on air -> 160 samples (the same decoder's state)

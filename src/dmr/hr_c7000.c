@@ -36,6 +36,7 @@
 #include "systime.h"
 #include "p25_phy.h"
 #include "trx.h"
+#include "dmr_ep_glue.h"
 
 #define QSODATA_TIMER_TIMEOUT            2400
 #define QSODATA_RX_BEEP_TIMER_TIMEOUT   (QSODATA_TIMER_TIMEOUT - 1000)
@@ -180,6 +181,7 @@ static struct
 	volatile bool hasAudioData;
 	volatile bool hasAbnormalExit;
 	volatile int receivedFramesCount;
+	volatile uint8_t rxVoiceSeq; // burst number 1..6 (A..F) of the voice in DMR_frame_buffer (Enhanced Privacy)
 	volatile bool insertSilenceFrame;
 	volatile bool transmissionEnabled;
 	volatile bool rxCRCisValid;
@@ -522,6 +524,7 @@ static void hrc7000SysReceivedEmbeddedLCInt(void)
 		lc[i] = *(MODEM_RX_RAM + i);
 	}
 
+	dmrEpRxLc(lc); // an encrypted call says so in the embedded LC too (a late entry)
 	hrc7000HandleLCData(SYNC_CLASS_VOICE, lc);
 }
 
@@ -911,6 +914,7 @@ static inline void hrc7000SysReceivedDataInt(void)
 			if (hrc7000CheckColourCodeFilter())// Voice LC Header
 			{
 				codecInit(false);
+				dmrEpRxReset();
 				LedWrite(LED_GREEN_R, 1);
 
 				*LAYER2_TXRX_CTRL = 0x8040; //Receive only in next timeslot
@@ -1025,6 +1029,7 @@ static inline void hrc7000SysReceivedDataInt(void)
 				{
 					DMR_frame_buffer[LC_DATA_LENGTH + i] = *(MODEM_VOICE + i);
 				}
+				hrc.rxVoiceSeq = (uint8_t)sequenceNumber;
 
 				if (settingsUsbMode == USB_MODE_HOTSPOT)
 				{
@@ -1085,6 +1090,25 @@ static inline void hrc7000SysReceivedDataInt(void)
 
 	if (hrc.transmissionEnabled == false) // ignore the LC data when we are transmitting
 	{
+		// DMR Enhanced Privacy: the voice LC header says if the call is encrypted, the PI header (data type 0, its CRC
+		// with PI_CRC_MASK by the chip) which key and the MI: docs/dmr-ep.md
+		if ((rxSyncClass == SYNC_CLASS_DATA) && hrc7000CrcIsValid() && ((rxDataType == 0) || (rxDataType == 1)))
+		{
+			uint8_t ram[LC_DATA_LENGTH];
+
+			for (int i = 0; i < LC_DATA_LENGTH; i++)
+			{
+				ram[i] = *(MODEM_RX_RAM + i);
+			}
+			if (rxDataType == 0)
+			{
+				dmrEpRxPiHeader(ram);
+			}
+			else
+			{
+				dmrEpRxLc(ram);
+			}
+		}
 		hrc7000HandleLCData(rxSyncClass, NULL);
 	}
 
@@ -2599,6 +2623,8 @@ void hrc7000Tick(void)
 			// stock one), and with the interrupts off the playback ran dry: gaps of 60 ms and clicks in the audio
 			uint8_t burst[27];
 			bool decodeBurst = false;
+			bool burstFromRadio = false; // not the silence the engine makes: the only one an encrypted call decrypts
+			uint8_t burstSeq = 0;
 			CPU_SR_ALLOC();
 			CPU_CRITICAL_ENTER();
 
@@ -2621,6 +2647,8 @@ void hrc7000Tick(void)
 					else
 					{
 
+						burstFromRadio = !(hrc.hasAbnormalExit || hrc.insertSilenceFrame);
+						burstSeq = hrc.rxVoiceSeq;
 						memcpy(burst, (uint8_t *)((hrc.hasAbnormalExit || hrc.insertSilenceFrame) ? SILENCE_AUDIO : (DMR_frame_buffer + LC_DATA_LENGTH)), sizeof(burst));
 						decodeBurst = true;
 
@@ -2640,6 +2668,10 @@ void hrc7000Tick(void)
 
 			if (decodeBurst)
 			{
+				if (burstFromRadio && !dmrEpRxBurst(burst, burstSeq))
+				{
+					memcpy(burst, SILENCE_AUDIO, sizeof(burst)); // encrypted, and no key / MI / not ours: nothing to play
+				}
 				codecDecode(burst, 3);
 			}
 

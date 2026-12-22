@@ -157,6 +157,19 @@ void overlay_release(void)
     owner = OVERLAY_NONE;
 }
 
+bool vocoderMapFrameBits(uint8_t *frame9, void (*fn)(void *ctx, uint8_t d49[49]), void *ctx)
+{
+    uint8_t d49[49];
+
+    if (!vocoder_sync()) {
+        return false;
+    }
+    ambe_decode_frame(frame9, d49);
+    fn(ctx, d49);
+    ambe_encode_frame(d49, frame9);
+    return true;
+}
+
 void vocoderDecodeFrame(const uint8_t *in9, int16_t *pcm)
 {
     if (!decoder_ready) {
