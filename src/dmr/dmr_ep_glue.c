@@ -29,6 +29,7 @@ static uint8_t rx_alg, rx_key_id;
 static uint64_t rx_first_mi;         // the MI the call began with (a PI header sent again is not a new call)
 static uint8_t rx_last_seq;          // the last burst number decrypted, 0: none yet
 static dmr_ep_t rx_ep;
+static volatile dmr_ep_stats_t stats;
 
 bool dmrEpKeysFromBlock(const uint8_t *block, uint32_t length)
 {
@@ -134,9 +135,46 @@ void dmrEpRxReset(void)
     rx_last_seq = 0;
 }
 
+const volatile dmr_ep_stats_t *dmrEpStats(void)
+{
+    return &stats;
+}
+
+void dmrEpStatsClear(void)
+{
+    memset((void *)&stats, 0, sizeof(stats));
+}
+
+void dmrEpNoteData(uint8_t data_type, bool crc_ok)
+{
+    if (data_type < 16) {
+        if (crc_ok) {
+            stats.data_ok[data_type]++;
+        } else {
+            stats.data_bad[data_type]++;
+        }
+    }
+}
+
+void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi)
+{
+    *encrypted = rx_encrypted;
+    *ready = rx_ready;
+    *alg = rx_alg;
+    *key_id = rx_key_id;
+    *mi = (uint32_t)rx_first_mi;
+}
+
 void dmrEpRxLc(const uint8_t *lc)
 {
+    stats.lc_count++;
+    stats.lc_last[0] = lc[0];
+    stats.lc_last[1] = lc[1];
+    stats.lc_last[2] = lc[2];
     if ((lc[0] == FLCO_GROUP || lc[0] == FLCO_UNIT_TO_UNIT) && lc[1] == LC_FID_MOTOROLA && (lc[2] & LC_SO_PRIVACY)) {
+        if (!rx_encrypted) {
+            stats.encrypted_calls++;
+        }
         rx_encrypted = true;
     }
 }
@@ -148,11 +186,17 @@ void dmrEpRxPiHeader(const uint8_t *pi10)
 
     for (int i = 0; i < 10; i++) { // MODEM_RX_RAM: byte by byte
         pi[i] = pi10[i];
+        stats.pi_last[i] = pi[i];
+    }
+    stats.pi_count++;
+    if (!rx_encrypted) {
+        stats.encrypted_calls++;
     }
     rx_encrypted = true; // a PI header, whatever it holds, is an encrypted call
     if (!dmr_ep_pi_parse(pi, &p)) {
         return; // not an Enhanced Privacy we do: encrypted, never ready, the burst muted
     }
+    stats.pi_parsed++;
     rx_pi = p;
     rx_pi_pending = true;
 }
@@ -198,6 +242,9 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
             const ep_key_t *k = find_key(p.alg, p.key_id);
 
             rx_ready = false;
+            if (k == NULL) {
+                stats.pi_no_key++;
+            }
             if (k != NULL) {
                 dmr_ep_init(&rx_ep, p.alg, k->key, p.mi);
                 rx_alg = p.alg;
@@ -209,6 +256,7 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
         }
     }
     if (!rx_ready || seq < 1 || seq > 6) {
+        stats.bursts_muted++;
         return false;
     }
     // Burst F was lost if the numbers fell back without passing it: the MI steps all the same
@@ -219,9 +267,11 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
         xor_ctx_t ctx = {&rx_ep, 3u * (unsigned)(seq - 1) + i};
 
         if (!vocoderMapFrameBits(burst + 9 * i, xor_frame, &ctx)) {
+            stats.bursts_muted++;
             return false;
         }
     }
+    stats.bursts_decrypted++;
     rx_last_seq = seq;
     if (seq == 6) {
         dmr_ep_next_superframe(&rx_ep);

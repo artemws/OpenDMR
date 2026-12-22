@@ -272,6 +272,47 @@ int main(void)
     memcpy(copy, clear, 27);
     CHECK(dmrEpRxBurst(copy, 2) && memcmp(copy, clear, 27) == 0);
 
+    // the counters of "state ep"
+    {
+        const volatile dmr_ep_stats_t *st = dmrEpStats();
+        const uint8_t lc_hytera_like[9] = {0x00, 0x68, 0x40, 0, 0, 1, 0, 0, 2};
+        bool encrypted, ready;
+        uint8_t alg, id;
+        uint32_t mi;
+
+        CHECK(dmrEpKeySet(DMR_EP_ARC4, 1, key)); // the codeplug's slot 0 was emptied above
+        dmrEpStatsClear();
+        CHECK(st->pi_count == 0 && st->bursts_decrypted == 0 && st->lc_count == 0);
+        dmrEpRxReset();
+        dmrEpRxLc(lc_hytera_like); // another FID: counted and remembered, not an encrypted call
+        CHECK(st->lc_count == 1 && st->lc_last[1] == 0x68 && st->lc_last[2] == 0x40 && st->encrypted_calls == 0);
+        dmrEpRxLc(lc_enc);
+        CHECK(st->encrypted_calls == 1 && st->lc_last[1] == 0x10);
+        send_pi(DMR_EP_ARC4, 1, 0x0A0B0C0D);
+        CHECK(st->pi_count == 1 && st->pi_parsed == 1 && st->pi_no_key == 0 && st->pi_last[0] == 0x21 && st->pi_last[1] == 0x10 &&
+              st->pi_last[3] == 0x0A);
+        {
+            tx_t t;
+            uint8_t b[27];
+
+            dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0x0A0B0C0D);
+            tx_burst(&t, 1, b);
+            CHECK(dmrEpRxBurst(b, 1));
+        }
+        CHECK(st->bursts_decrypted == 1 && st->bursts_muted == 0);
+        dmrEpCallInfo(&encrypted, &ready, &alg, &id, &mi);
+        CHECK(encrypted && ready && alg == DMR_EP_ARC4 && id == 1 && mi == 0x0A0B0C0D);
+        dmrEpRxReset();
+        send_pi(DMR_EP_ARC4, 77, 1); // no such key
+        CHECK(!dmrEpRxBurst(copy, 1) && st->pi_no_key == 1 && st->bursts_muted == 1);
+        dmrEpNoteData(0, true);
+        dmrEpNoteData(0, false);
+        dmrEpNoteData(1, true);
+        CHECK(st->data_ok[0] == 1 && st->data_bad[0] == 1 && st->data_ok[1] == 1);
+        dmrEpStatsClear();
+        CHECK(st->pi_count == 0 && st->data_ok[0] == 0 && st->bursts_muted == 0);
+    }
+
     printf(fails ? "dmr_ep_glue: %d FAILED\n" : "dmr_ep_glue: all passed\n", fails);
     return fails ? 1 : 0;
 }

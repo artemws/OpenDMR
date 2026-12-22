@@ -44,4 +44,26 @@ bool dmrEpRxIsEncrypted(void);
 // makes): decrypted in place. false: encrypted and no key / no MI yet / not ours: play nothing
 bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq);
 
+// What the receiver has seen since the start, for the cable's "state ep" (and "ep clear"): nothing here decides anything
+typedef struct {
+    uint32_t lc_count;            // valid LCs told (voice LC header, embedded)
+    uint8_t lc_last[3];           // the last one's FLCO, FID and service options
+    uint32_t encrypted_calls;     // calls told encrypted (the LC's privacy bit with FID 0x10, or a PI header)
+    uint32_t pi_count;            // PI headers (data type 0, CRC good)
+    uint32_t pi_parsed;           // ... of an algorithm we do
+    uint32_t pi_no_key;           // ... and no key of its algorithm and id
+    uint8_t pi_last[10];          // the last PI header's 10 bytes, as the chip gave them
+    uint32_t bursts_decrypted;
+    uint32_t bursts_muted;        // of an encrypted call, played as silence
+    uint32_t data_ok[16];         // data bursts by data type, CRC good / bad
+    uint32_t data_bad[16];
+} dmr_ep_stats_t;
+
+const volatile dmr_ep_stats_t *dmrEpStats(void);
+void dmrEpStatsClear(void);
+// A data burst came: its data type (0 PI header, 1 voice LC header, 2 terminator ...) and if the chip's CRC held
+void dmrEpNoteData(uint8_t data_type, bool crc_ok);
+// The current call, for "state ep": encrypted / key found and MI known / the key's algorithm and id / its MI
+void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi);
+
 #endif

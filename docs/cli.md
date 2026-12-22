@@ -56,7 +56,9 @@ r.mode('vfo')                         # the home screen in VFO mode ('channel'),
 |---|---|---|
 | `version` | `proto=` `git=` `build=` | The protocol and the firmware build |
 | `help [GROUP]` | names | The command names (no usage text in the firmware: this page is the usage) |
-| `state [GROUP]` | key=value | All groups, or one: `ui`, `channel`, `dual`, `radio`, `aprs`, `sms`, `reset`, `counters` |
+| `state [GROUP]` | key=value | All groups, or one: `ui`, `channel`, `dual`, `radio`, `aprs`, `sms`, `ep`, `reset`, `counters` |
+| `ep key arc4\|hytera ID KEY` | ok | A DMR Enhanced Privacy key (ID 0 - 255, KEY 10 hex digits) for this run only, to try without the CPS; the codeplug's keys are read at the first use |
+| `ep clear` | ok | The Enhanced Privacy receiver's counters to zero (`state ep`) |
 | `set [vfo=A\|B] KEY=VALUE ...` | ok | The VFO or channel shown, or (`vfo=`) that VFO whatever is shown; see below |
 | `dual on\|off` | ok | The dual watch on or off, as the editing screen's Dual watch tile does it (on: shown over the home screen) |
 | `key NAME[+NAME] [press\|release\|long]` | ok | A key. NAME: `green red up down left right star hash 0`-`9 sk1 sk2 ptt`; `sk1+star` is star with SK1 held; no kind: pressed and released |
@@ -155,6 +157,7 @@ set mode=FM rx_tone=88.5 tx_tone=D023N power=1 sql=5 bw=12.5
 | `radio` | `receiving transmitting radio dbm signal noise lockouts rf_lock rf_chip rf_name rf_on_air` |
 | `aprs` | `aprs_via aprs_gateway aprs_flags aprs_lat aprs_lon` |
 | `sms` | `sms_format` |
+| `ep` | DMR Enhanced Privacy receiver (docs/dmr-ep.md): `ep_keys_in_codeplug ep_key0..7` (algorithm, id: never the key) `ep_call_*` (the call now: encrypted, key found, algorithm, key id, MI) `ep_lc_last` (FLCO, FID, service options of the last LC) `ep_pi_*` (PI headers seen, of an algorithm we do, without a key, the last one's 10 bytes) `ep_bursts_decrypted ep_bursts_muted ep_data_by_type` (data bursts by type: good/bad CRC) |
 | `ysf` | `ysf_active ysf_src ysf_dst ysf_dgid ysf_has_location ysf_lat ysf_lon`: the last YSF call (the fields stay after it ends), its position from the DT fields |
 | `reset` | `reset`: why the radio started: `power_on` (nothing kept in RAM through it), `software` (`reboot`, the CPS's restart), `stall` or `exception` (the watchdog after one), `other` (RAM kept, no mark and no record: a quick power off and on, say). The first start after an update that changes the size of `.bss` reads `power_on` (the kept RAM moves); `reset_record`: for a stall what (1 tick, 2 main task) pc tick task ms, for an exception 0x100 + its number, pc psr lr ms (hex, 0 after the others); `watchdog_resets` since the power on; `uptime_ms` |
 | `counters` | Counted since the start where something is lost, 0 when all went well: `ui_drops` (posts the full UI queue refused; only refused key events are lost: a data change waits for the next one, knob steps are posted again), `flash_timeouts` (a flash erase or program still busy at its time limit), `cable_overruns` `gps_overruns` (times the cable's or the GPS's UART lost bytes, its receive FIFO full: events, not bytes, and a lower bound) |
