@@ -29,7 +29,8 @@ static uint8_t rx_alg, rx_key_id;
 static uint64_t rx_first_mi;         // the MI the call began with (a PI header sent again is not a new call)
 static uint8_t rx_last_seq;          // the last burst number decrypted, 0: none yet
 static dmr_ep_t rx_ep;
-static volatile dmr_ep_stats_t stats;
+
+static dmr_ep_stats_t stats;
 
 bool dmrEpKeysFromBlock(const uint8_t *block, uint32_t length)
 {
@@ -135,44 +136,6 @@ void dmrEpRxReset(void)
     rx_last_seq = 0;
 }
 
-const volatile dmr_ep_stats_t *dmrEpStats(void)
-{
-    return &stats;
-}
-
-void dmrEpStatsClear(void)
-{
-    memset((void *)&stats, 0, sizeof(stats));
-}
-
-void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi)
-{
-    stats.rx_ints++;
-    if (emb_pi) {
-        stats.rx_emb_pi++;
-    }
-    if (!is_data) {
-        stats.rx_voice++;
-        return;
-    }
-    if (data_type < 16) {
-        if (crc_ok) {
-            stats.data_ok[data_type]++;
-        } else {
-            stats.data_bad[data_type]++;
-        }
-    }
-}
-
-void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi)
-{
-    *encrypted = rx_encrypted;
-    *ready = rx_ready;
-    *alg = rx_alg;
-    *key_id = rx_key_id;
-    *mi = (uint32_t)rx_first_mi;
-}
-
 void dmrEpRxLc(const uint8_t *lc)
 {
     stats.lc_count++;
@@ -194,17 +157,14 @@ void dmrEpRxPiHeader(const uint8_t *pi10)
 
     for (int i = 0; i < 10; i++) { // MODEM_RX_RAM: byte by byte
         pi[i] = pi10[i];
-        stats.pi_last[i] = pi[i];
     }
+    memcpy(stats.pi_last, pi, 10);
     stats.pi_count++;
-    if (!rx_encrypted) {
-        stats.encrypted_calls++;
-    }
     rx_encrypted = true; // a PI header, whatever it holds, is an encrypted call
     if (!dmr_ep_pi_parse(pi, &p)) {
         return; // not an Enhanced Privacy we do: encrypted, never ready, the burst muted
     }
-    stats.pi_parsed++;
+    stats.pi_ours++;
     rx_pi = p;
     rx_pi_pending = true;
 }
@@ -250,9 +210,6 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
             const ep_key_t *k = find_key(p.alg, p.key_id);
 
             rx_ready = false;
-            if (k == NULL) {
-                stats.pi_no_key++;
-            }
             if (k != NULL) {
                 dmr_ep_init(&rx_ep, p.alg, k->key, p.mi);
                 rx_alg = p.alg;
@@ -260,6 +217,8 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
                 rx_first_mi = p.mi;
                 rx_last_seq = 0;
                 rx_ready = true;
+            } else {
+                stats.pi_no_key++;
             }
         }
     }
@@ -279,10 +238,48 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
             return false;
         }
     }
-    stats.bursts_decrypted++;
     rx_last_seq = seq;
     if (seq == 6) {
         dmr_ep_next_superframe(&rx_ep);
     }
+    stats.bursts_decrypted++;
     return true;
+}
+
+const volatile dmr_ep_stats_t *dmrEpStats(void)
+{
+    return &stats;
+}
+
+void dmrEpStatsClear(void)
+{
+    memset((void *)&stats, 0, sizeof(stats));
+}
+
+void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi)
+{
+    stats.rx_ints++;
+    if (emb_pi) {
+        stats.rx_emb_pi++;
+    }
+    if (!is_data) {
+        stats.rx_voice++;
+        return;
+    }
+    if (data_type < 16) {
+        if (crc_ok) {
+            stats.data_ok[data_type]++;
+        } else {
+            stats.data_bad[data_type]++;
+        }
+    }
+}
+
+void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi)
+{
+    *encrypted = rx_encrypted;
+    *ready = rx_ready;
+    *alg = rx_alg;
+    *key_id = rx_key_id;
+    *mi = (uint32_t)rx_first_mi;
 }
