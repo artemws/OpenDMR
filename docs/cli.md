@@ -56,9 +56,7 @@ r.mode('vfo')                         # the home screen in VFO mode ('channel'),
 |---|---|---|
 | `version` | `proto=` `git=` `build=` | The protocol and the firmware build |
 | `help [GROUP]` | names | The command names (no usage text in the firmware: this page is the usage) |
-| `state [GROUP]` | key=value | All groups, or one: `ui`, `channel`, `dual`, `radio`, `aprs`, `sms`, `ep`, `reset`, `counters` |
-| `ep key arc4\|hytera ID KEY` | ok | A DMR Enhanced Privacy key (ID 0 - 255, KEY 10 hex digits) for this run only, to try without the CPS; the codeplug's keys are read at the first use |
-| `ep clear` | ok | The Enhanced Privacy receiver's counters to zero (`state ep`) |
+| `state [GROUP]` | key=value | All groups, or one: `ui`, `channel`, `dual`, `radio`, `aprs`, `sms`, `reset`, `counters` |
 | `set [vfo=A\|B] KEY=VALUE ...` | ok | The VFO or channel shown, or (`vfo=`) that VFO whatever is shown; see below |
 | `dual on\|off` | ok | The dual watch on or off, as the editing screen's Dual watch tile does it (on: shown over the home screen) |
 | `key NAME[+NAME] [press\|release\|long]` | ok | A key. NAME: `green red up down left right star hash 0`-`9 sk1 sk2 ptt`; `sk1+star` is star with SK1 held; no kind: pressed and released |
