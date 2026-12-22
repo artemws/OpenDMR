@@ -226,8 +226,10 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
         stats.bursts_muted++;
         return false;
     }
-    // Burst F was lost if the numbers fell back without passing it: the MI steps all the same
-    if (rx_last_seq != 0 && rx_last_seq != 6 && seq <= rx_last_seq) {
+    // The next superframe starts at A (seq 1). Do not treat a repeated or out-of-order
+    // burst number as a superframe boundary: doing so advances the ARC4 MI and corrupts
+    // every following burst. If F (seq 6) was lost, seq 1 still advances the MI here.
+    if (seq == 1 && rx_last_seq > 1 && rx_last_seq < 6) {
         dmr_ep_next_superframe(&rx_ep);
     }
     for (unsigned i = 0; i < 3; i++) {
