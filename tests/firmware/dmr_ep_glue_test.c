@@ -67,6 +67,8 @@ typedef struct {
     uint8_t plain[3][49];
 } tx_t;
 
+static bool g_iv = true; // the transmitter puts the next superframe's MI in the voice (ARC4), as the radios do
+
 // burst seq (1..6) of the superframe the transmitter is at: its 3 frames encrypted, packed
 static void tx_burst(tx_t *t, unsigned seq, uint8_t out[27])
 {
@@ -79,6 +81,9 @@ static void tx_burst(tx_t *t, unsigned seq, uint8_t out[27])
         }
         memcpy(d, t->plain[i], 49);
         dmr_ep_xor_frame(&t->ep, 3 * (seq - 1) + i, d);
+        if (g_iv && t->ep.alg == DMR_EP_ARC4) {
+            dmr_ep_iv_embed_frame(dmr_ep_mi_next_arc4((uint32_t)t->ep.mi), seq - 1, i, d);
+        }
         for (int b = 0; b < 49; b++) {
             out[9 * i + (b >> 3)] |= (uint8_t)(d[b] << (7 - (b & 7)));
         }
@@ -88,7 +93,7 @@ static void tx_burst(tx_t *t, unsigned seq, uint8_t out[27])
 static bool same_plain(const uint8_t burst[27], const tx_t *t)
 {
     for (unsigned i = 0; i < 3; i++) {
-        for (int b = 0; b < 49; b++) {
+        for (int b = 0; b < 45; b++) { // the last 4 bits of a frame are the IV's, not voice
             if (((burst[9 * i + (b >> 3)] >> (7 - (b & 7))) & 1u) != t->plain[i][b]) {
                 return false;
             }
@@ -294,6 +299,120 @@ int main(void)
     CHECK(!dmrEpRxIsEncrypted());
     memcpy(copy, clear, 27);
     CHECK(dmrEpRxBurst(copy, 2) && memcmp(copy, clear, 27) == 0);
+
+    // the IV in the voice: confirms the MI, sets it again after a PI header that gave a wrong one, lets a call in without
+    // its PI header; and a transmitter without it (older firmware) is not disturbed by random bits that read as one
+    {
+        const uint8_t k11[5] = {1, 2, 3, 4, 5};
+        const volatile dmr_ep_stats_t *st = dmrEpStats();
+        uint8_t frag[4];
+        uint32_t fld = dmr_ep_burst_f_field(DMR_EP_ARC4, 0x11);
+        int first_ok;
+
+        frag[0] = (uint8_t)(fld >> 24);
+        frag[1] = (uint8_t)(fld >> 16);
+        frag[2] = (uint8_t)(fld >> 8);
+        frag[3] = (uint8_t)fld;
+        CHECK(dmrEpKeySet(DMR_EP_ARC4, 0x11, k11));
+
+        // every superframe's IV read and equal to the MI we step to
+        dmrEpStatsClear();
+        dmrEpRxReset();
+        dmrEpRxLc(lc_enc);
+        send_pi(DMR_EP_ARC4, 0x11, 0x13572468);
+        call(DMR_EP_ARC4, k11, 0x13572468, 6, -1);
+        CHECK(st->iv_ok == 6 && st->iv_match == 6 && st->iv_resync == 0 && st->iv_bad == 0);
+
+        // the PI header's MI is wrong: the second IV in a row sets it right, the voice is right from the third superframe
+        dmrEpStatsClear();
+        dmrEpRxReset();
+        dmrEpRxLc(lc_enc);
+        send_pi(DMR_EP_ARC4, 0x11, 0x0000AAAA); // not the transmitter's
+        {
+            tx_t t;
+            uint8_t b[27];
+            int good_from = -1;
+
+            dmr_ep_init(&t.ep, DMR_EP_ARC4, k11, 0x2BCDEF01);
+            for (int sf = 0; sf < 6; sf++) {
+                bool all = true;
+
+                for (unsigned seq = 1; seq <= 6; seq++) {
+                    tx_burst(&t, seq, b);
+                    CHECK(dmrEpRxBurst(b, (uint8_t)seq));
+                    all = all && same_plain(b, &t);
+                }
+                dmr_ep_next_superframe(&t.ep);
+                if (all && good_from < 0) {
+                    good_from = sf;
+                }
+            }
+            CHECK(good_from == 2 && st->iv_resync == 1);
+        }
+
+        // no PI header, burst F's field and two IVs in a row: in from the third superframe
+        dmrEpStatsClear();
+        dmrEpRxReset();
+        dmrEpRxLc(lc_enc);
+        {
+            tx_t t;
+            uint8_t b[27];
+
+            first_ok = -1;
+            dmr_ep_init(&t.ep, DMR_EP_ARC4, k11, 0x2468ACE0);
+            for (int sf = 0; sf < 6; sf++) {
+                for (unsigned seq = 1; seq <= 6; seq++) {
+                    tx_burst(&t, seq, b);
+                    if (seq == 6) {
+                        dmrEpRxField(frag);
+                    }
+                    if (dmrEpRxBurst(b, (uint8_t)seq)) {
+                        if (first_ok < 0) {
+                            first_ok = sf;
+                        }
+                        CHECK(same_plain(b, &t));
+                    }
+                }
+                dmr_ep_next_superframe(&t.ep);
+            }
+            CHECK(first_ok == 2 && st->late_entries == 1 && st->field_ok == 6);
+        }
+
+        // ... but not with a key id nobody has
+        dmrEpStatsClear();
+        dmrEpRxReset();
+        dmrEpRxLc(lc_enc);
+        {
+            tx_t t;
+            uint8_t b[27];
+            uint32_t other = dmr_ep_burst_f_field(DMR_EP_ARC4, 0x55);
+            uint8_t frag2[4] = {(uint8_t)(other >> 24), (uint8_t)(other >> 16), (uint8_t)(other >> 8), (uint8_t)other};
+            int played = 0;
+
+            dmr_ep_init(&t.ep, DMR_EP_ARC4, k11, 0x2468ACE0);
+            for (int sf = 0; sf < 4; sf++) {
+                for (unsigned seq = 1; seq <= 6; seq++) {
+                    tx_burst(&t, seq, b);
+                    if (seq == 6) {
+                        dmrEpRxField(frag2);
+                    }
+                    played += dmrEpRxBurst(b, (uint8_t)seq) ? 1 : 0;
+                }
+                dmr_ep_next_superframe(&t.ep);
+            }
+            CHECK(played == 0 && st->late_entries == 0);
+        }
+
+        // a transmitter without the IV: its random bits read as one now and then, never twice in a row
+        g_iv = false;
+        dmrEpStatsClear();
+        dmrEpRxReset();
+        dmrEpRxLc(lc_enc);
+        send_pi(DMR_EP_ARC4, 0x11, 0x00C0FFEE);
+        call(DMR_EP_ARC4, k11, 0x00C0FFEE, 60, -1);
+        CHECK(st->iv_resync == 0);
+        g_iv = true;
+    }
 
     // stats / NoteRx
     {

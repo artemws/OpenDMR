@@ -530,6 +530,9 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             }
             s->cc = cc;
             dmr_embedded(b->bits, frag);
+            if ((s->pos == 5) && (playing == ts)) {
+                dmrEpRxField(frag); // EP: an encrypted call's burst F carries its algorithm and key id (no LC fragment)
+            }
             if (dmr_emb_lc_add(&s->emb, lcss, frag, lc)) {
                 dmr_soft_stats.emb_lcs++;
                 call_lc(ts, lc);
@@ -673,13 +676,19 @@ static uint32_t ep_new_mi(void)
 // EP: encrypt one AMBE frame's 49 bits in place (the FEC off and on by vocoderMapFrameBits)
 typedef struct {
     const dmr_ep_t *ep;
-    unsigned frame;
+    unsigned frame;     // 3 * burst + frame in it
+    unsigned burst, k;  // the burst 0..5 (A..F) and the frame 0..2
+    bool iv;            // ARC4: the next superframe's MI goes in the last 4 bits of the frame (late entry, and the radios
+    uint32_t next_mi;   // that follow the voice's IV keep in step by it)
 } ep_tx_ctx_t;
 
 static void ep_tx_frame(void *vctx, uint8_t d49[49])
 {
     const ep_tx_ctx_t *c = vctx;
     dmr_ep_xor_frame(c->ep, c->frame, d49);
+    if (c->iv) {
+        dmr_ep_iv_embed_frame(c->next_mi, c->burst, c->k, d49); // after the encryption: those bits are not voice
+    }
 }
 
 // rmo: repeater mode, the transmitter keyed at once, its timing from reset_at (rmo_plan()); else direct mode
@@ -808,7 +817,8 @@ static void soft_transmit(bool rmo, uint32_t reset_at)
             continue;
         }
         if (ep) { // encrypt this frame's 49 bits (frame 3*pos+nf of the superframe), the FEC off and on
-            ep_tx_ctx_t c = {&ep_tx, (unsigned)(3 * pos + nf)};
+            ep_tx_ctx_t c = {&ep_tx, (unsigned)(3 * pos + nf), (unsigned)pos, (unsigned)nf, ep_alg == DMR_EP_ARC4,
+                             (ep_alg == DMR_EP_ARC4) ? dmr_ep_mi_next_arc4((uint32_t)ep_tx.mi) : 0};
             if (!vocoderMapFrameBits(ambe[nf], ep_tx_frame, &c)) {
                 memcpy(ambe[nf], silence, DMR_AMBE_BYTES); // never send clear if the cipher could not run
             }

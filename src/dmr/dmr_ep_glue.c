@@ -10,6 +10,7 @@
 #define LC_SO_PRIVACY     0x40
 #define FLCO_GROUP        0x00
 #define FLCO_UNIT_TO_UNIT 0x03
+#define DMR_AMBE_BYTES_EP 9 // one AMBE frame as on air (dmr_l2.h DMR_AMBE_BYTES)
 
 typedef struct {
     bool used;
@@ -29,6 +30,15 @@ static uint8_t rx_alg, rx_key_id;
 static uint64_t rx_first_mi;         // the MI the call began with (a PI header sent again is not a new call)
 static uint8_t rx_last_seq;          // the last burst number decrypted, 0: none yet
 static dmr_ep_t rx_ep;
+static uint8_t rx_key[DMR_EP_KEY_BYTES]; // the key in use (the voice's IV can set the cipher again)
+
+// The IV is in the voice: the last 4 bits of each of a superframe's 18 frames, as received (before the decryption)
+static uint8_t rx_nib[DMR_EP_FRAMES];
+static uint32_t rx_nib_seen;             // bit f: frame f's nibble is in
+static bool rx_iv_prev_valid;            // the superframe before had its IV read ...
+static uint32_t rx_iv_prev;              // ... and it was this
+static bool rx_field_valid;              // burst F's field of this call (the algorithm and key id) read
+static uint8_t rx_field_alg, rx_field_key_id;
 
 static dmr_ep_stats_t stats;
 
@@ -130,6 +140,9 @@ void dmrEpKeyClearAll(void)
 
 void dmrEpRxReset(void)
 {
+    rx_nib_seen = 0;
+    rx_iv_prev_valid = false;
+    rx_field_valid = false;
     rx_encrypted = false;
     rx_pi_pending = false;
     rx_ready = false;
@@ -186,15 +199,107 @@ static const ep_key_t *find_key(uint8_t alg, uint8_t key_id)
 }
 
 typedef struct {
-    const dmr_ep_t *ep;
+    const dmr_ep_t *ep; // NULL: only the nibble is read
     unsigned frame;
+    uint8_t *nib;       // the IV's nibble of this frame, as received
 } xor_ctx_t;
 
 static void xor_frame(void *ctx, uint8_t d49[49])
 {
     const xor_ctx_t *x = ctx;
 
-    dmr_ep_xor_frame(x->ep, x->frame, d49);
+    *x->nib = (uint8_t)(((d49[48] & 1u) << 3) | ((d49[47] & 1u) << 2) | ((d49[46] & 1u) << 1) | (d49[45] & 1u));
+    if (x->ep != NULL) {
+        dmr_ep_xor_frame(x->ep, x->frame, d49);
+    }
+}
+
+void dmrEpRxField(const uint8_t frag[4])
+{
+    uint32_t f = ((uint32_t)frag[0] << 24) | ((uint32_t)frag[1] << 16) | ((uint32_t)frag[2] << 8) | frag[3];
+    uint8_t alg, id;
+
+    if (!rx_encrypted) {
+        return; // a clear call's burst F is an LC fragment or a reverse channel: not read here
+    }
+    if (dmr_ep_burst_f_decode(f, &alg, &id)) {
+        rx_field_alg = alg;
+        rx_field_key_id = id;
+        rx_field_valid = true;
+        stats.field_ok++;
+    } else {
+        stats.field_bad++;
+    }
+}
+
+// After burst F: this superframe's IV is the next one's MI. It confirms ours, sets it again when two in a row say it has
+// strayed (a burst F lost with the next A, a PI header that gave an old MI), and lets a call whose PI header was missed
+// in (a late entry: the key by burst F's field, the MI from two IVs that follow each other: a random IV passes the CRC
+// of 4 bits one time in 16 and the Golay words some of the time, so one alone is not believed)
+static void superframe_end(void)
+{
+    uint32_t iv;
+    bool full = (rx_nib_seen == ((1u << DMR_EP_FRAMES) - 1u));
+
+    rx_nib_seen = 0;
+    if (!full) {
+        return;
+    }
+    if (!dmr_ep_iv_extract_nibbles(rx_nib, &iv)) {
+        stats.iv_bad++;
+        rx_iv_prev_valid = false;
+        return;
+    }
+    stats.iv_ok++;
+    {
+        bool consecutive = rx_iv_prev_valid && (iv == dmr_ep_mi_next_arc4(rx_iv_prev));
+
+        if (rx_ready && rx_alg == DMR_EP_ARC4) {
+            if (iv == (uint32_t)rx_ep.mi) {
+                stats.iv_match++;
+            } else if (consecutive) {
+                dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
+                stats.iv_resync++;
+            }
+        } else if (!rx_ready && consecutive && rx_field_valid && rx_field_alg == 1u) {
+            const ep_key_t *k = find_key(DMR_EP_ARC4, rx_field_key_id);
+
+            if (k != NULL) {
+                memcpy(rx_key, k->key, DMR_EP_KEY_BYTES);
+                dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
+                rx_alg = DMR_EP_ARC4;
+                rx_key_id = rx_field_key_id;
+                rx_first_mi = iv;
+                rx_last_seq = 6; // at the end of a superframe: the next burst is A
+                rx_ready = true;
+                stats.late_entries++;
+            } else {
+                stats.pi_no_key++;
+            }
+        }
+    }
+    rx_iv_prev = iv;
+    rx_iv_prev_valid = true;
+}
+
+// Frame i of burst seq: its nibble kept, and decrypted when `ep` is given
+static bool map_frame(uint8_t *frame9, const dmr_ep_t *ep, unsigned seq, unsigned i)
+{
+    unsigned f = (3u * (seq - 1u)) + i;
+    xor_ctx_t ctx = {ep, f, &rx_nib[f]};
+
+    if (ep == NULL) { // only reading: the frame itself is left as it came
+        uint8_t copy[DMR_AMBE_BYTES_EP];
+
+        memcpy(copy, frame9, sizeof(copy));
+        if (!vocoderMapFrameBits(copy, xor_frame, &ctx)) {
+            return false;
+        }
+    } else if (!vocoderMapFrameBits(frame9, xor_frame, &ctx)) {
+        return false;
+    }
+    rx_nib_seen |= 1u << f;
+    return true;
 }
 
 bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
@@ -211,7 +316,8 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
 
             rx_ready = false;
             if (k != NULL) {
-                dmr_ep_init(&rx_ep, p.alg, k->key, p.mi);
+                memcpy(rx_key, k->key, DMR_EP_KEY_BYTES);
+                dmr_ep_init(&rx_ep, p.alg, rx_key, p.mi);
                 rx_alg = p.alg;
                 rx_key_id = p.key_id;
                 rx_first_mi = p.mi;
@@ -222,7 +328,23 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
             }
         }
     }
-    if (!rx_ready || seq < 1 || seq > 6) {
+    if (seq < 1 || seq > 6) {
+        stats.bursts_muted++;
+        return false;
+    }
+    if (seq == 1) {
+        rx_nib_seen = 0; // a superframe begins
+    }
+    if (!rx_ready) {
+        // No cipher yet: the IV and the field of the voice may still let the call in (a late entry); this burst is silence
+        for (unsigned i = 0; i < 3; i++) {
+            if (!map_frame(burst + (DMR_AMBE_BYTES_EP * i), NULL, seq, i)) {
+                break;
+            }
+        }
+        if (seq == 6) {
+            superframe_end();
+        }
         stats.bursts_muted++;
         return false;
     }
@@ -233,9 +355,7 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
         dmr_ep_next_superframe(&rx_ep);
     }
     for (unsigned i = 0; i < 3; i++) {
-        xor_ctx_t ctx = {&rx_ep, 3u * (unsigned)(seq - 1) + i};
-
-        if (!vocoderMapFrameBits(burst + 9 * i, xor_frame, &ctx)) {
+        if (!map_frame(burst + (DMR_AMBE_BYTES_EP * i), &rx_ep, seq, i)) {
             stats.bursts_muted++;
             return false;
         }
@@ -243,6 +363,7 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
     rx_last_seq = seq;
     if (seq == 6) {
         dmr_ep_next_superframe(&rx_ep);
+        superframe_end();
     }
     stats.bursts_decrypted++;
     return true;

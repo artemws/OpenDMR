@@ -43,6 +43,9 @@ bool dmrEpRxIsEncrypted(void);
 // One voice burst (3 frames, 27 bytes) of burst number seq 1..6 (A..F), from the radio (not the silence the engine
 // makes): decrypted in place. false: encrypted and no key / no MI yet / not ours: play nothing
 bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq);
+// Burst F's 4 embedded bytes (an encrypted call's: the algorithm and key id, docs/dmr-ep.md), for a call whose PI header was
+// missed: with the IV of the voice they let the receiver join (late entry)
+void dmrEpRxField(const uint8_t frag[4]);
 
 // Diagnostics / CLI "state ep"
 typedef struct {
@@ -52,6 +55,13 @@ typedef struct {
     uint32_t pi_count;
     uint32_t pi_ours;
     uint32_t pi_no_key;
+    uint32_t field_ok;            // burst F fields of an encrypted call read / not read
+    uint32_t field_bad;
+    uint32_t iv_ok;               // superframes whose IV (in the voice's last bits) read, whole
+    uint32_t iv_bad;              // ... complete, and did not read
+    uint32_t iv_match;            // ... and the MI we step to was that one
+    uint32_t iv_resync;           // ... and two in a row said our MI had strayed: set again
+    uint32_t late_entries;        // calls joined from the voice alone (no PI header)
     uint8_t pi_last[10];          // the last PI header's 10 bytes, as the chip gave them
     uint32_t bursts_decrypted;
     uint32_t bursts_muted;        // of an encrypted call, played as silence

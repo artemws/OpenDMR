@@ -139,6 +139,10 @@ static void state_ep(cli_out_t *out)
     cli_put(out, "ep_pi_count", "%lu", (unsigned long)s->pi_count);
     cli_put(out, "ep_pi_ours", "%lu", (unsigned long)s->pi_ours);
     cli_put(out, "ep_pi_no_key", "%lu", (unsigned long)s->pi_no_key);
+    cli_put(out, "ep_field", "ok=%lu bad=%lu", (unsigned long)s->field_ok, (unsigned long)s->field_bad);
+    cli_put(out, "ep_iv", "ok=%lu bad=%lu match=%lu resync=%lu", (unsigned long)s->iv_ok, (unsigned long)s->iv_bad,
+            (unsigned long)s->iv_match, (unsigned long)s->iv_resync);
+    cli_put(out, "ep_late_entries", "%lu", (unsigned long)s->late_entries);
     {
         char hex[21];
         for (int i = 0; i < 10; i++) {

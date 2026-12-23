@@ -269,7 +269,7 @@ void dmr_ep_iv_embed(uint32_t iv, uint8_t d49[DMR_EP_FRAMES][49])
     }
 }
 
-bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv)
+bool dmr_ep_iv_extract_nibbles(const uint8_t nib[DMR_EP_FRAMES], uint32_t *iv)
 {
     uint64_t vec = 0, par = 0, fixed = 0;
 
@@ -277,8 +277,8 @@ bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv)
         for (int b = 0; b < 3; b++) {
             int n = 3 * k + b;
 
-            vec |= (uint64_t)get_nibble(d49[3 * b + k]) << (32 - 4 * n);
-            par |= (uint64_t)get_nibble(d49[3 * (b + 3) + k]) << (32 - 4 * n);
+            vec |= (uint64_t)(nib[3 * b + k] & 0xFu) << (32 - 4 * n);
+            par |= (uint64_t)(nib[3 * (b + 3) + k] & 0xFu) << (32 - 4 * n);
         }
     }
     for (int j = 0; j < 3; j++) {
@@ -294,6 +294,16 @@ bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv)
     }
     *iv = (uint32_t)(fixed >> 4);
     return true;
+}
+
+bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv)
+{
+    uint8_t nib[DMR_EP_FRAMES];
+
+    for (int f = 0; f < DMR_EP_FRAMES; f++) {
+        nib[f] = (uint8_t)get_nibble(d49[f]);
+    }
+    return dmr_ep_iv_extract_nibbles(nib, iv);
 }
 
 // ---- burst F's field ----
@@ -323,6 +333,30 @@ uint32_t dmr_ep_burst_f_field(uint8_t alg, uint8_t key_id)
         field |= bit << (31 - (((2 * j + 1) * 17) % 32));
     }
     return field;
+}
+
+bool dmr_ep_burst_f_decode(uint32_t field, uint8_t *alg, uint8_t *key_id)
+{
+    unsigned best = 99, best_v = 0;
+    bool tie = false;
+
+    for (unsigned v = 0; v < 2048; v++) { // 3 bits of algorithm, 8 of key id
+        unsigned d = popcount32(dmr_ep_burst_f_field((uint8_t)(v & 7u), (uint8_t)(v >> 3)) ^ field);
+
+        if (d < best) {
+            best = d;
+            best_v = v;
+            tie = false;
+        } else if (d == best) {
+            tie = true;
+        }
+    }
+    if (best > 3 || tie) { // the field's code has distance 8: up to 3 errors have one answer
+        return false;
+    }
+    *alg = (uint8_t)(best_v & 7u);
+    *key_id = (uint8_t)(best_v >> 3);
+    return true;
 }
 
 // ---- the PI header ----
