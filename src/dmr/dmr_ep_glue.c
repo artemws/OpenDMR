@@ -149,6 +149,8 @@ void dmrEpKeyClearAll(void)
     rx_ready = false;
 }
 
+static const ep_key_t *find_key(uint8_t alg, uint8_t key_id);
+
 void dmrEpRxReset(void)
 {
     rx_nib_seen = 0;
@@ -190,7 +192,27 @@ void dmrEpRxPiHeader(const uint8_t *pi10)
     }
     stats.pi_ours++;
     rx_pi = p;
-    rx_pi_pending = true;
+    // Apply the key/MI immediately so ready is true before the first voice burst
+    // (previously deferred to dmrEpRxBurst via rx_pi_pending; if voice was filtered
+    // out, ready stayed 0 and everything was muted).
+    if (!(rx_ready && p.alg == rx_alg && p.key_id == rx_key_id && p.mi == rx_first_mi)) {
+        const ep_key_t *k = find_key(p.alg, p.key_id);
+
+        rx_ready = false;
+        if (k != NULL) {
+            memcpy(rx_key, k->key, DMR_EP_KEY_BYTES);
+            dmr_ep_init(&rx_ep, p.alg, rx_key, p.mi);
+            rx_alg = p.alg;
+            rx_key_id = p.key_id;
+            rx_first_mi = p.mi;
+            rx_last_seq = 0;
+            rx_ready = true;
+            stats.ready_calls++;
+        } else {
+            stats.pi_no_key++;
+        }
+    }
+    rx_pi_pending = false; // already applied
 }
 
 bool dmrEpRxIsEncrypted(void)
@@ -269,6 +291,12 @@ static void superframe_end(void)
             if (iv == (uint32_t)rx_ep.mi) {
                 stats.iv_match++;
             } else if (consecutive) {
+                dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
+                stats.iv_resync++;
+            } else if (rx_field_valid && rx_field_alg == 1u && rx_field_key_id == rx_key_id) {
+                // Single-IV resync when burst-F field still names our key (lost
+                // frames often break the "two consecutive IVs" rule and left
+                // match<<ok with resync=0 and muted audio after the first SF).
                 dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
                 stats.iv_resync++;
             }
