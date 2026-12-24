@@ -56,6 +56,7 @@ void dmr_soft_ptt(bool on);       // the PTT: the recording off, the transmissio
 bool dmr_soft_transmitting(void); // the PTT held, or the transmission still ending
 bool dmr_soft_has_sync(void);     // a DMR signal's time line followed (scan)
 bool dmr_soft_busy(void);         // a call on the channel now
+int dmr_soft_playing(void);       // the timeslot a call is played on, -1 none (a test's / the cable CLI's view)
 // repeater mode: the repeater didn't answer the wake-ups (the PTT pressed again clears it)
 extern volatile bool dmr_soft_wake_failed;
 // repeater mode: the start beep once the repeater answers, before the voice (set before the PTT, its release clears it)
@@ -65,6 +66,8 @@ extern volatile int32_t dmr_soft_rmo_lead_us;
 extern volatile uint32_t dmr_soft_rmo_stats[6];
 
 // counters, read over the cable
+// a followed call's end, by reason: dmr_soft_stats.call_ends[]'s index (call_end() in dmr_soft.c)
+enum { END_LOST = 0, END_TIMEOUT, END_TERMINATOR, END_FILTER, END_STOP };
 typedef struct {
     uint32_t halves, missed_halves, busy_us_max, bursts, syncs, lost, relocks;
     uint32_t headers, terminators, emb_ok, emb_bad, emb_lcs, voice_bursts, calls, filtered;
@@ -72,6 +75,9 @@ typedef struct {
     // data: CSBKs, data headers, packets whole (their CRC-32 right), CRC-32 wrong, FEC / header CRC wrong, blocks
     // that stopped coming, other kinds (confirmed, Rate 3/4, Rate 1: not taken yet)
     uint32_t csbks, data_headers, data_packets, data_crc_bad, data_fec_bad, data_lost, data_other;
+    // a followed call's ends by reason (END_*): 0 LOST_TIMEOUT (its superframe no longer followed), 1 CALL_TIMEOUT
+    // (no voice burst for that long), 2 a terminator with LC, 3 the talk group filter, 4 afrx stopping
+    uint32_t call_ends[5];
 } dmr_soft_stats_t;
 
 // the data packets received (unconfirmed, Rate 1/2), the last few (dmr_soft_data_log_n so far)

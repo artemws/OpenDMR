@@ -209,14 +209,20 @@ volatile uint32_t dmr_soft_tx_realigned;  // the FIFO's timeslot pairs put back 
 volatile uint32_t dmr_soft_log_all_voice; // tests over the cable: every voice burst received into the delay log
 static uint32_t rx_voice_logged; // voice bursts of the call in the delay log (p25_radio.c)
 
-static void call_end(int ts)
+static void call_end(int ts, int end) // end: dmr_soft.h's comment on call_ends[]
 {
     slot_t *s = &slots[ts];
     s->active = false;
     s->pos = -1;
+    dmr_soft_stats.call_ends[end]++;
     if (playing == ts) {
         playing = -1;
-        dmrEpRxReset(); // EP: clean cipher state for the next call
+        if ((end == END_TERMINATOR) || (end == END_STOP)) {
+            // EP: the over is over (a terminator, the radio leaving): a clean call next. A tracking loss (lost /
+            // timeout / the filter) keeps the cipher: the same call back after its LC (dmrEpRxCall()) plays on
+            // where it was - the PI header that began it was sent once per over and is gone for good
+            dmrEpRxReset();
+        }
         voice_play_end(); // what is queued played out, then the speaker off
         dmr_call_over();
         dmr_soft_call_beeps(false);
@@ -239,7 +245,7 @@ static void call_lc(int ts, const uint8_t lc[9])
     if (!dmr_tg_filter(tg_or_pc, p.src)) {
         dmr_soft_stats.filtered++;
         if (s->active) {
-            call_end(ts);
+            call_end(ts, END_FILTER);
         }
         return;
     }
@@ -250,7 +256,7 @@ static void call_lc(int ts, const uint8_t lc[9])
         dmr_soft_stats.calls++;
         if (playing < 0) {
             playing = ts;
-            dmrEpRxReset(); // EP: a new call played, clean cipher state before its LC marks it
+            dmrEpRxCall(lc); // EP: the same call back after a tracking loss keeps its cipher, another one resets
             vocoderReset();
             voice_play_prepare(); // the speaker on while the voice comes (the header is before it)
             dmr_soft_call_beeps(true);
@@ -500,7 +506,7 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
                    lc_crc_ok(lc, DMR_MASK_TERMINATOR_LC)) {
             dmr_soft_stats.terminators++;
             if (s->active) {
-                call_end(ts);
+                call_end(ts, END_TERMINATOR);
             }
         }
         return;
@@ -612,7 +618,7 @@ static void poll(void)
     for (int ts = 0; ts < 2; ts++) {
         uint32_t timeout = (slots[ts].pos < 0) ? LOST_TIMEOUT : CALL_TIMEOUT;
         if (slots[ts].active && ((now - slots[ts].last) >= pdMS_TO_TICKS(timeout))) {
-            call_end(ts);
+            call_end(ts, (slots[ts].pos < 0) ? END_LOST : END_TIMEOUT);
         }
     }
 }
@@ -621,7 +627,7 @@ static void end_call(void)
 {
     for (int ts = 0; ts < 2; ts++) {
         if (slots[ts].active) {
-            call_end(ts);
+            call_end(ts, END_STOP);
         }
     }
 }
@@ -1242,4 +1248,9 @@ bool dmr_soft_has_sync(void)
 bool dmr_soft_busy(void)
 {
     return afrx_running(&ops) && (slots[0].active || slots[1].active);
+}
+
+int dmr_soft_playing(void)
+{
+    return playing;
 }

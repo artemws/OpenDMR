@@ -40,11 +40,8 @@
 #include "sms.h"
 #include "dmr_ep_glue.h"
 #include "dmr.h"
-<<<<<<< HEAD
 #include "dmr_soft.h"
 #include "voice_play.h"
-=======
->>>>>>> parent of 791f14e (ep-fix)
 #include "ysf_radio.h"
 #include "systime.h"
 #include "ssb_tx.h"
@@ -148,6 +145,8 @@ static void state_ep(cli_out_t *out)
     cli_put(out, "ep_iv", "ok=%lu bad=%lu match=%lu resync=%lu", (unsigned long)s->iv_ok, (unsigned long)s->iv_bad,
             (unsigned long)s->iv_match, (unsigned long)s->iv_resync);
     cli_put(out, "ep_late_entries", "%lu", (unsigned long)s->late_entries);
+    cli_put(out, "ep_rejoins", "%lu", (unsigned long)s->rejoins);
+    cli_put(out, "ep_resets", "%lu", (unsigned long)s->resets);
     {
         char hex[21];
         for (int i = 0; i < 10; i++) {
@@ -166,7 +165,6 @@ static void state_ep(cli_out_t *out)
     }
 }
 
-<<<<<<< HEAD
 // "dmrs": the software DMR receiver (dmr_soft.c, docs/dmr-ep.md): what it follows and its counters. The call ends by
 // reason tell an encrypted call's story: a PI header is sent once per over, so every mid-over end (lost / timeout) is
 // followed by muted bursts until a late entry - while the ends are ending in "terminator", the over is over
@@ -214,10 +212,9 @@ static void state_dmrs(cli_out_t *out)
             (unsigned long)s->data_other);
 }
 
-=======
->>>>>>> parent of 791f14e (ep-fix)
 const cli_state_t cli_radio_states[] = {
     {"radio", state_radio},
+    {"dmrs", state_dmrs},
     {"aprs", state_aprs},
     {"sms", state_sms},
     {"ep", state_ep},

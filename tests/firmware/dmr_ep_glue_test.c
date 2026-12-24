@@ -265,7 +265,6 @@ int main(void)
     send_pi(DMR_EP_ARC4, 7, 0x12345678);
     call(DMR_EP_ARC4, key, 0x12345678, 5, 1);
 
-<<<<<<< HEAD
     // the same call back after its tracking was lost (a mid-over end, no terminator seen): the cipher kept, the voice
     // goes on from where it was; another call (another LC): reset, muted until its PI header
     {
@@ -356,8 +355,6 @@ int main(void)
         }
     }
 
-=======
->>>>>>> parent of 791f14e (ep-fix)
     // another key id, the wrong key, an algorithm we do not do
     dmrEpRxReset();
     send_pi(DMR_EP_ARC4, 8, 0x11111111);
