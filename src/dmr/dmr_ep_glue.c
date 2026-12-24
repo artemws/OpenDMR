@@ -31,6 +31,8 @@ static uint64_t rx_first_mi;         // the MI the call began with (a PI header 
 static uint8_t rx_last_seq;          // the last burst number decrypted, 0: none yet
 static dmr_ep_t rx_ep;
 static uint8_t rx_key[DMR_EP_KEY_BYTES]; // the key in use (the voice's IV can set the cipher again)
+static uint8_t rx_call_flco;         // the played call's identity (its LC): FLCO, destination and source
+static uint32_t rx_call_dst, rx_call_src;
 
 // The IV is in the voice: the last 4 bits of each of a superframe's 18 frames, as received (before the decryption)
 static uint8_t rx_nib[DMR_EP_FRAMES];
@@ -140,6 +142,7 @@ void dmrEpKeyClearAll(void)
 
 void dmrEpRxReset(void)
 {
+    stats.resets++;
     rx_nib_seen = 0;
     rx_iv_prev_valid = false;
     rx_field_valid = false;
@@ -147,6 +150,27 @@ void dmrEpRxReset(void)
     rx_pi_pending = false;
     rx_ready = false;
     rx_last_seq = 0;
+    rx_call_flco = 0;
+    rx_call_dst = 0;
+    rx_call_src = 0;
+}
+
+// The same call as was playing (a superframe of it lost, no terminator came): the cipher kept, the superframe's
+// gathered IV bits dropped (it was broken). The IV of the voice then steps or sets the MI again (two in a row);
+// another call, or nothing played yet: as dmrEpRxReset()
+void dmrEpRxCall(const uint8_t *lc)
+{
+    uint8_t flco = lc[0] & 0x3Fu;
+    uint32_t dst = ((uint32_t)lc[3] << 16) | ((uint32_t)lc[4] << 8) | lc[5];
+    uint32_t src = ((uint32_t)lc[6] << 16) | ((uint32_t)lc[7] << 8) | lc[8];
+
+    if (rx_ready && (flco == rx_call_flco) && (dst == rx_call_dst) && (src == rx_call_src)) {
+        stats.rejoins++;
+        rx_nib_seen = 0;
+        rx_iv_prev_valid = false;
+        return;
+    }
+    dmrEpRxReset();
 }
 
 void dmrEpRxLc(const uint8_t *lc)
@@ -155,11 +179,20 @@ void dmrEpRxLc(const uint8_t *lc)
     stats.lc_last[0] = lc[0];
     stats.lc_last[1] = lc[1];
     stats.lc_last[2] = lc[2];
-    if ((lc[0] == FLCO_GROUP || lc[0] == FLCO_UNIT_TO_UNIT) && lc[1] == LC_FID_MOTOROLA && (lc[2] & LC_SO_PRIVACY)) {
-        if (!rx_encrypted) {
-            stats.encrypted_calls++;
+    if (lc[0] == FLCO_GROUP || lc[0] == FLCO_UNIT_TO_UNIT) {
+        if (lc[1] == LC_FID_MOTOROLA && (lc[2] & LC_SO_PRIVACY)) {
+            if (!rx_encrypted) {
+                stats.encrypted_calls++;
+            }
+            rx_encrypted = true;
+        } else if (!(lc[2] & LC_SO_PRIVACY) && rx_encrypted) {
+            // the call's LC without the privacy bit: no cipher wanted any more (a same-call restart was kept
+            // without one); Hytera's LC (its FID) says so too, only its PI header tells the flavour
+            dmrEpRxReset();
         }
-        rx_encrypted = true;
+        rx_call_flco = lc[0]; // the played call's identity, for dmrEpRxCall()
+        rx_call_dst = ((uint32_t)lc[3] << 16) | ((uint32_t)lc[4] << 8) | lc[5];
+        rx_call_src = ((uint32_t)lc[6] << 16) | ((uint32_t)lc[7] << 8) | lc[8];
     }
 }
 
