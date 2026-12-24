@@ -62,6 +62,13 @@ typedef struct {
     uint32_t iv_match;            // ... and the MI we step to was that one
     uint32_t iv_resync;           // ... and two in a row said our MI had strayed: set again
     uint32_t late_entries;        // calls joined from the voice alone (no PI header)
+    uint32_t ready_calls;         // encrypted calls the receiver got a cipher for (PI header or late entry)
+    uint32_t keys_read_ok;        // reads of the codeplug's key block that worked / failed
+    uint32_t keys_read_failed;
+    uint32_t tx_encrypted;        // transmissions: encrypted, in the clear because the channel names no key slot, in the clear
+    uint32_t tx_clear_no_slot;    // because the slot it names has no key
+    uint32_t tx_clear_no_key;
+    int8_t tx_last_slot;          // the slot of the last transmission's channel (-1: none)
     uint8_t pi_last[10];          // the last PI header's 10 bytes, as the chip gave them
     uint32_t bursts_decrypted;
     uint32_t bursts_muted;        // of an encrypted call, played as silence
@@ -74,6 +81,8 @@ typedef struct {
 
 const volatile dmr_ep_stats_t *dmrEpStats(void);
 void dmrEpStatsClear(void);
+// A transmission starts: the channel's key slot (-1: none) and whether it is encrypted
+void dmrEpNoteTx(int slot, bool encrypted);
 // A burst came from the chip, first thing in the receive interrupt: a data burst (its data type: 0 PI header, 1 voice LC
 // header, 2 terminator ...) or voice, if the chip's CRC held, and bit 17 of RX_TYPE_INFO
 void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi);

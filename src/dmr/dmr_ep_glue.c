@@ -19,7 +19,8 @@ typedef struct {
 } ep_key_t;
 
 static ep_key_t keys[DMR_EP_KEY_SLOTS];
-static bool keys_loaded;     // the codeplug's block was read (or tried)
+static volatile bool keys_loaded; // the codeplug's block was read, or could not be three times in a row
+static uint8_t keys_failed;       // reads that failed so far
 static bool keys_configured; // and there was one
 
 static volatile bool rx_encrypted;   // the call is encrypted (the LC or a PI header said so)
@@ -42,47 +43,57 @@ static uint8_t rx_field_alg, rx_field_key_id;
 
 static dmr_ep_stats_t stats;
 
+// The table is filled aside and copied in whole: a task reading the keys while another loads them never sees it half done
 bool dmrEpKeysFromBlock(const uint8_t *block, uint32_t length)
 {
-    memset(keys, 0, sizeof(keys));
-    keys_configured = false;
-    if (length != DMR_EP_KEYS_BLOCK_LENGTH || block[0] != 1) {
-        return false;
-    }
-    keys_configured = true;
-    for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
-        const uint8_t *r = block + 4 + (16 * i);
+    ep_key_t tmp[DMR_EP_KEY_SLOTS];
+    bool ok = (length == DMR_EP_KEYS_BLOCK_LENGTH) && (block[0] == 1);
 
-        if (r[0] != DMR_EP_ARC4 && r[0] != DMR_EP_ARC4_HYTERA) {
-            continue;
+    memset(tmp, 0, sizeof(tmp));
+    if (ok) {
+        for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
+            const uint8_t *r = block + 4 + (16 * i);
+
+            if (r[0] != DMR_EP_ARC4 && r[0] != DMR_EP_ARC4_HYTERA) {
+                continue;
+            }
+            tmp[i].used = true;
+            tmp[i].alg = r[0];
+            tmp[i].key_id = r[1];
+            memcpy(tmp[i].key, r + 2, DMR_EP_KEY_BYTES);
         }
-        keys[i].used = true;
-        keys[i].alg = r[0];
-        keys[i].key_id = r[1];
-        memcpy(keys[i].key, r + 2, DMR_EP_KEY_BYTES);
     }
-    return true;
+    memcpy(keys, tmp, sizeof(keys));
+    keys_configured = ok;
+    return ok;
 }
 
+// A block that is there and no good clears the keys; one that cannot be read (absent, or the flash busy with another task:
+// the two look the same) leaves them as they are, so that a read that failed once does not take the keys away
 bool dmrEpKeysLoad(void)
 {
     uint8_t block[DMR_EP_KEYS_BLOCK_LENGTH];
 
-    keys_loaded = true;
-    rx_ready = false;
     if (!custom_data_read(CUSTOM_DATA_TYPE_DMR_KEYS, block, sizeof(block))) {
-        memset(keys, 0, sizeof(keys));
-        keys_configured = false;
+        stats.keys_read_failed++;
         return false;
     }
+    stats.keys_read_ok++;
+    rx_ready = false;
     return dmrEpKeysFromBlock(block, sizeof(block));
 }
 
-// The block is read where the keys are first used, in the task that decrypts (the flash read, once)
+// The block is read where the keys are first used (the transmitter, the receiver, the cable), until it has been read; a
+// radio whose codeplug has none (or whose flash could not be read three times in a row) stops trying
 static void ensure_loaded(void)
 {
-    if (!keys_loaded) {
-        (void)dmrEpKeysLoad();
+    if (keys_loaded) {
+        return;
+    }
+    if (dmrEpKeysLoad()) {
+        keys_loaded = true;
+    } else if (++keys_failed >= 3) {
+        keys_loaded = true;
     }
 }
 
@@ -272,6 +283,7 @@ static void superframe_end(void)
                 rx_first_mi = iv;
                 rx_last_seq = 6; // at the end of a superframe: the next burst is A
                 rx_ready = true;
+                stats.ready_calls++;
                 stats.late_entries++;
             } else {
                 stats.pi_no_key++;
@@ -323,6 +335,7 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
                 rx_first_mi = p.mi;
                 rx_last_seq = 0;
                 rx_ready = true;
+                stats.ready_calls++;
             } else {
                 stats.pi_no_key++;
             }
@@ -377,6 +390,18 @@ const volatile dmr_ep_stats_t *dmrEpStats(void)
 void dmrEpStatsClear(void)
 {
     memset((void *)&stats, 0, sizeof(stats));
+}
+
+void dmrEpNoteTx(int slot, bool encrypted)
+{
+    if (encrypted) {
+        stats.tx_encrypted++;
+    } else if (slot < 0) {
+        stats.tx_clear_no_slot++;
+    } else {
+        stats.tx_clear_no_key++;
+    }
+    stats.tx_last_slot = (int8_t)slot;
 }
 
 void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi)
