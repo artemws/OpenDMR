@@ -265,46 +265,6 @@ int main(void)
     send_pi(DMR_EP_ARC4, 7, 0x12345678);
     call(DMR_EP_ARC4, key, 0x12345678, 5, 1);
 
-    // the same call back after its tracking was lost (a mid-over end, no terminator seen): the cipher kept, the voice
-    // goes on from where it was; another call (another LC): reset, muted until its PI header
-    {
-        const uint8_t lc_other[9] = {0x00, 0x10, 0x40, 0, 0, 2, 0, 0x12, 0x34}; // as lc_enc, another destination
-        const volatile dmr_ep_stats_t *st = dmrEpStats();
-        tx_t t;
-        uint8_t b[27];
-
-        dmrEpStatsClear();
-        dmrEpRxReset();
-        dmrEpRxLc(lc_enc);
-        send_pi(DMR_EP_ARC4, 7, 0x0DD0C0DE);
-        dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0x0DD0C0DE);
-        for (unsigned seq = 1; seq <= 6; seq++) {
-            tx_burst(&t, seq, b);
-            CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
-        }
-        dmr_ep_next_superframe(&t.ep);
-        dmrEpRxCall(lc_enc); // call_lc(): the same LC again, as after a lost superframe
-        CHECK(st->rejoins == 1 && st->resets == 1);
-        for (unsigned seq = 1; seq <= 6; seq++) {
-            tx_burst(&t, seq, b);
-            CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
-        }
-        dmr_ep_next_superframe(&t.ep);
-        dmrEpRxCall(lc_other); // another call: a reset
-        dmrEpRxLc(lc_other);
-        tx_burst(&t, 1, b);
-        CHECK(!dmrEpRxBurst(b, 1) && st->resets == 2);
-        send_pi(DMR_EP_ARC4, 7, 0x13579BDF); // a new over's PI header: in again
-        dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0x13579BDF);
-        tx_burst(&t, 1, b);
-        CHECK(dmrEpRxBurst(b, 1) && same_plain(b, &t));
-        dmrEpRxCall(lc_clear); // the same identity back, but its LC came clear
-        dmrEpRxLc(lc_clear);
-        CHECK(!dmrEpRxIsEncrypted());
-        memcpy(b, clear, 27);
-        CHECK(dmrEpRxBurst(b, 1) && memcmp(b, clear, 27) == 0); // the cipher dropped: as it is
-    }
-
     // another key id, the wrong key, an algorithm we do not do
     dmrEpRxReset();
     send_pi(DMR_EP_ARC4, 8, 0x11111111);

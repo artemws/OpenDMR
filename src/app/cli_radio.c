@@ -40,7 +40,6 @@
 #include "sms.h"
 #include "dmr_ep_glue.h"
 #include "dmr.h"
-#include "dmr_soft.h"
 #include "ysf_radio.h"
 #include "systime.h"
 #include "ssb_tx.h"
@@ -144,8 +143,6 @@ static void state_ep(cli_out_t *out)
     cli_put(out, "ep_iv", "ok=%lu bad=%lu match=%lu resync=%lu", (unsigned long)s->iv_ok, (unsigned long)s->iv_bad,
             (unsigned long)s->iv_match, (unsigned long)s->iv_resync);
     cli_put(out, "ep_late_entries", "%lu", (unsigned long)s->late_entries);
-    cli_put(out, "ep_rejoins", "%lu", (unsigned long)s->rejoins);
-    cli_put(out, "ep_resets", "%lu", (unsigned long)s->resets);
     {
         char hex[21];
         for (int i = 0; i < 10; i++) {
@@ -164,46 +161,8 @@ static void state_ep(cli_out_t *out)
     }
 }
 
-// "dmrs": the software DMR receiver (dmr_soft.c, docs/dmr-ep.md): what it follows and its counters. The call ends by
-// reason tell an encrypted call's story: a PI header is sent once per over, so every mid-over end (lost / timeout) is
-// followed by muted bursts until a late entry - while the ends are ending in "terminator", the over is over
-static void state_dmrs(cli_out_t *out)
-{
-    const volatile dmr_soft_stats_t *s = &dmr_soft_stats;
-
-    cli_put(out, "running", "%d", dmr_soft_running() ? 1 : 0);
-    cli_put(out, "sync", "%d", dmr_soft_has_sync() ? 1 : 0); // the demodulator's time line
-    cli_put(out, "playing", "%d", dmr_soft_playing());       // the timeslot played, -1 none
-    cli_put(out, "soft_enabled", "%lu", (unsigned long)dmr_soft_enabled);
-    cli_put(out, "bursts", "%lu", (unsigned long)s->bursts);
-    cli_put(out, "syncs", "%lu", (unsigned long)s->syncs);
-    cli_put(out, "relocks", "%lu", (unsigned long)s->relocks); // another time line found mid-signal
-    cli_put(out, "lost", "%lu", (unsigned long)s->lost);       // the time line lost (no sync, or the task late)
-    cli_put(out, "halves", "ok=%lu missed=%lu busy_us_max=%lu", (unsigned long)s->halves,
-            (unsigned long)s->missed_halves, (unsigned long)s->busy_us_max);
-    cli_put(out, "calls", "%lu", (unsigned long)s->calls);
-    cli_put(out, "call_ends", "lost=%lu timeout=%lu terminator=%lu filter=%lu stop=%lu",
-            (unsigned long)s->call_ends[END_LOST], (unsigned long)s->call_ends[END_TIMEOUT],
-            (unsigned long)s->call_ends[END_TERMINATOR], (unsigned long)s->call_ends[END_FILTER],
-            (unsigned long)s->call_ends[END_STOP]);
-    cli_put(out, "headers", "%lu", (unsigned long)s->headers);
-    cli_put(out, "terminators", "%lu", (unsigned long)s->terminators);
-    cli_put(out, "emb", "ok=%lu bad=%lu lcs=%lu", (unsigned long)s->emb_ok, (unsigned long)s->emb_bad,
-            (unsigned long)s->emb_lcs);
-    cli_put(out, "voice_bursts", "%lu", (unsigned long)s->voice_bursts);
-    cli_put(out, "filtered", "%lu", (unsigned long)s->filtered);
-    cli_put(out, "other_cc", "%lu", (unsigned long)s->other_cc);
-    cli_put(out, "pcm", "drops=%lu underruns=%lu dec_us_max=%lu", (unsigned long)s->pcm_drops,
-            (unsigned long)s->underruns, (unsigned long)s->dec_us_max);
-    cli_put(out, "data", "csbks=%lu headers=%lu packets=%lu crc_bad=%lu fec_bad=%lu lost=%lu other=%lu",
-            (unsigned long)s->csbks, (unsigned long)s->data_headers, (unsigned long)s->data_packets,
-            (unsigned long)s->data_crc_bad, (unsigned long)s->data_fec_bad, (unsigned long)s->data_lost,
-            (unsigned long)s->data_other);
-}
-
 const cli_state_t cli_radio_states[] = {
     {"radio", state_radio},
-    {"dmrs", state_dmrs},
     {"aprs", state_aprs},
     {"sms", state_sms},
     {"ep", state_ep},

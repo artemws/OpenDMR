@@ -36,10 +36,6 @@ void dmrEpKeyClearAll(void);
 void dmrEpRxReset(void);
 // A valid LC (voice LC header or embedded): FID 0x10 and the privacy bit of the service options mark an encrypted call
 void dmrEpRxLc(const uint8_t *lc);
-// A call (re)started by its LC (the engine's / dmr_soft's RX start): the same one as was playing - a tracking loss
-// mid-over, no terminator seen - keeps the cipher (the PI header that began it is sent once per over, so a reset
-// would mute the rest of it until a late entry); another call resets as dmrEpRxReset() does
-void dmrEpRxCall(const uint8_t *lc);
 // A valid PI header (data type 0): its 10 data bytes. From the interrupt: only stores, the foreground uses it
 void dmrEpRxPiHeader(const uint8_t *pi10);
 // An encrypted call is on (what the engine must not play as it is)
@@ -66,8 +62,6 @@ typedef struct {
     uint32_t iv_match;            // ... and the MI we step to was that one
     uint32_t iv_resync;           // ... and two in a row said our MI had strayed: set again
     uint32_t late_entries;        // calls joined from the voice alone (no PI header)
-    uint32_t rejoins;             // ... the same call back after its tracking was lost: the cipher kept, not muted
-    uint32_t resets;              // dmrEpRxReset() calls: a call over, another call, the radio leaving
     uint8_t pi_last[10];          // the last PI header's 10 bytes, as the chip gave them
     uint32_t bursts_decrypted;
     uint32_t bursts_muted;        // of an encrypted call, played as silence
