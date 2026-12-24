@@ -41,7 +41,6 @@
 #include "dmr_ep_glue.h"
 #include "dmr.h"
 #include "dmr_soft.h"
-#include "voice_play.h"
 #include "ysf_radio.h"
 #include "systime.h"
 #include "ssb_tx.h"
@@ -196,16 +195,6 @@ static void state_dmrs(cli_out_t *out)
     cli_put(out, "other_cc", "%lu", (unsigned long)s->other_cc);
     cli_put(out, "pcm", "drops=%lu underruns=%lu dec_us_max=%lu", (unsigned long)s->pcm_drops,
             (unsigned long)s->underruns, (unsigned long)s->dec_us_max);
-    {
-        voice_play_dbg_t v = voice_play_dbg();
-
-        // state: 0 off, 1 the path settling, 2 the amplifier starting, 3 playing, 4 stopping; queued: frames now in
-        // the queue; gated: the software transmitter sending, the speaker's samples dropped; on / want / call: the
-        // receiver's playback allowed, enough queued to play, a call begun
-        cli_put(out, "play", "state=%u queued=%lu gated=%u on=%u want=%u call=%u", (unsigned)v.state,
-                (unsigned long)v.queued, (unsigned)v.gated, (unsigned)v.enabled, (unsigned)v.wanted,
-                (unsigned)v.call_on);
-    }
     cli_put(out, "data", "csbks=%lu headers=%lu packets=%lu crc_bad=%lu fec_bad=%lu lost=%lu other=%lu",
             (unsigned long)s->csbks, (unsigned long)s->data_headers, (unsigned long)s->data_packets,
             (unsigned long)s->data_crc_bad, (unsigned long)s->data_fec_bad, (unsigned long)s->data_lost,

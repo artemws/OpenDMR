@@ -479,19 +479,6 @@ bool voice_play_idle(void)
     return state == OFF;
 }
 
-voice_play_dbg_t voice_play_dbg(void)
-{
-    voice_play_dbg_t d;
-
-    d.state = (uint8_t)state;
-    d.gated = gated ? 1u : 0u;
-    d.enabled = enabled ? 1u : 0u;
-    d.wanted = wanted ? 1u : 0u;
-    d.call_on = call_on ? 1u : 0u;
-    d.queued = pcm_in - pcm_out;
-    return d;
-}
-
 /* ---- the beeps (sound.c) ---- */
 
 void voice_play_beep_begin(void)

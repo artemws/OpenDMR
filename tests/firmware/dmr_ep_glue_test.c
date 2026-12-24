@@ -305,56 +305,6 @@ int main(void)
         CHECK(dmrEpRxBurst(b, 1) && memcmp(b, clear, 27) == 0); // the cipher dropped: as it is
     }
 
-    // the real rejoin: whole superframes of the same call went by unheard (a relock after a mid-over
-    // tracking loss) - the cipher kept, but the MI is chain steps behind the air's; the first IV after it
-    // is believed on its own, the voice is right from the next superframe on
-    {
-        const volatile dmr_ep_stats_t *st = dmrEpStats();
-        tx_t t;
-        uint8_t b[27];
-
-        dmrEpStatsClear();
-        dmrEpRxReset();
-        dmrEpRxLc(lc_enc);
-        send_pi(DMR_EP_ARC4, 7, 0xA11CE5A5);
-        dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0xA11CE5A5);
-        for (unsigned seq = 1; seq <= 6; seq++) { // superframe 0 heard
-            tx_burst(&t, seq, b);
-            CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
-        }
-        dmr_ep_next_superframe(&t.ep);
-        for (int skip = 0; skip < 3; skip++) { // superframes 1 - 3 lost with the tracking
-            for (unsigned seq = 1; seq <= 6; seq++) {
-                tx_burst(&t, seq, b);
-            }
-            dmr_ep_next_superframe(&t.ep);
-        }
-        dmrEpRxCall(lc_enc); // its LC again, as after a relock
-        CHECK(st->rejoins == 1);
-        {
-            int wrong = -1, right = -1;
-
-            for (int sf = 4; sf < 8; sf++) { // superframes 4 - 7 heard: the first on the MI left over (garbage),
-                bool all = true;          // ... then the IV placed it, the voice right from superframe 5 on
-
-                for (unsigned seq = 1; seq <= 6; seq++) {
-                    tx_burst(&t, seq, b);
-                    CHECK(dmrEpRxBurst(b, (uint8_t)seq));
-                    all = all && same_plain(b, &t);
-                }
-                dmr_ep_next_superframe(&t.ep);
-                if (!all && wrong < 0) {
-                    wrong = sf;
-                }
-                if (all && right < 0) {
-                    right = sf;
-                }
-            }
-            CHECK(wrong == 4 && right == 5);
-            CHECK(st->iv_ok == 5 && st->iv_match == 4 && st->iv_resync == 1);
-        }
-    }
-
     // another key id, the wrong key, an algorithm we do not do
     dmrEpRxReset();
     send_pi(DMR_EP_ARC4, 8, 0x11111111);

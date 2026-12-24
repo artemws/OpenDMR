@@ -41,8 +41,6 @@ static bool rx_iv_prev_valid;            // the superframe before had its IV rea
 static uint32_t rx_iv_prev;              // ... and it was this
 static bool rx_field_valid;              // burst F's field of this call (the algorithm and key id) read
 static uint8_t rx_field_alg, rx_field_key_id;
-static bool rx_rejoined;                 // the same call back after lost tracking: the MI is behind the air's chain,
-                                         // the next IV alone is believed (two in a row are not there to be had)
 
 static dmr_ep_stats_t stats;
 
@@ -152,7 +150,6 @@ void dmrEpRxReset(void)
     rx_pi_pending = false;
     rx_ready = false;
     rx_last_seq = 0;
-    rx_rejoined = false;
     rx_call_flco = 0;
     rx_call_dst = 0;
     rx_call_src = 0;
@@ -171,7 +168,6 @@ void dmrEpRxCall(const uint8_t *lc)
         stats.rejoins++;
         rx_nib_seen = 0;
         rx_iv_prev_valid = false;
-        rx_rejoined = true; // superframes of it went by unheard: our MI is behind, one IV will place it again
         return;
     }
     dmrEpRxReset();
@@ -294,10 +290,7 @@ static void superframe_end(void)
         if (rx_ready && rx_alg == DMR_EP_ARC4) {
             if (iv == (uint32_t)rx_ep.mi) {
                 stats.iv_match++;
-                rx_rejoined = false; // the air chain confirmed: two in a row are asked for again
-            } else if (consecutive || rx_rejoined) {
-                // a rejoin's first IV is believed on its own: the MI it replaces is known to be behind the air's
-                // superframes, and a wrong belief is undone by the next IV (which sets it again the same way)
+            } else if (consecutive) {
                 dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
                 stats.iv_resync++;
             }
@@ -363,7 +356,6 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
                 rx_first_mi = p.mi;
                 rx_last_seq = 0;
                 rx_ready = true;
-                rx_rejoined = false; // this over's MI is exact, not a guess to confirm
             } else {
                 stats.pi_no_key++;
             }

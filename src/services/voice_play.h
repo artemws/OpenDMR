@@ -69,14 +69,6 @@ void voice_play_put(void);
 void voice_play_end(void);
 // Nothing played, the audio path back (the task's state off)
 bool voice_play_idle(void);
-// The state dump (cli "state dmrs"): the task's state (0 off, 1 the path settling, 2 the amplifier starting,
-// 3 playing, 4 stopping), the frames queued now, the prompt path closed by the software transmitter sending,
-// the sources' flags (a receiver on, enough queued for the playback, a call begun, its voice to come)
-typedef struct {
-    uint8_t state, gated, enabled, wanted, call_on;
-    uint32_t queued;
-} voice_play_dbg_t;
-voice_play_dbg_t voice_play_dbg(void);
 // The beeps (sound.c), mixed into the voice: the source on (the speaker turned on if it is off); ready: playing (the
 // amplifier started); a block of 16 samples at a time (false: the last not taken yet; the FIFO paces them); off (the
 // speaker off once no source is left)
