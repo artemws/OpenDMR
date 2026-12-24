@@ -844,30 +844,10 @@ static inline void hrc7000SysReceivedDataInt(void)
 		}
 	}
 
-	// EP: handle PI / voice LC before any early return so encrypted calls still
-	// get a key and MI even when privacy indicator or other filters trip later.
-	if ((hrc.transmissionEnabled == false) && (rxSyncClass == SYNC_CLASS_DATA) && hrc7000CrcIsValid()
-			&& ((rxDataType == 0) || (rxDataType == 1)))
-	{
-		uint8_t ram[LC_DATA_LENGTH];
-
-		for (int i = 0; i < LC_DATA_LENGTH; i++)
-		{
-			ram[i] = *(MODEM_RX_RAM + i);
-		}
-		if (rxDataType == 0)
-		{
-			dmrEpRxPiHeader(ram);
-		}
-		else
-		{
-			dmrEpRxLc(ram);
-		}
-	}
-
-	// EP: privacy indicator is normal on encrypted voice/data. Do not abort the
-	// whole SysReceivedDataInt path for it (that dropped PI, LC and voice, left
-	// ready flapping and muted most bursts). Still reject bad CRC / wrong CC.
+	// EP (Enhanced Privacy): do not drop the whole receive path when the privacy
+	// indicator is set. Encrypted calls keep that bit on voice/data; rejecting them
+	// left ready intermittent, muted most bursts, and made the talker ID flicker
+	// while the S-meter stayed full. Still reject bad CRC / wrong colour code.
 	if (((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2)) &&
 			((hrc7000CrcIsValid() == false) || (hrc7000CheckColourCodeFilter() == false)))
 	{
@@ -930,7 +910,8 @@ static inline void hrc7000SysReceivedDataInt(void)
 	}
 
 	// Check for correct received packet.
-	// EP: allow RX start with privacy indicator set (encrypted LC / PI).
+	// EP: allow starting RX when the privacy indicator is set (encrypted call LC/PI).
+	// Previously required rxPrivacyIndicator == 0, so EP calls never entered RX_1 cleanly.
 	if (hrc7000CrcIsValid() && (slotState < DMR_STATE_TX_START_1))
 	{
 
@@ -1116,7 +1097,25 @@ static inline void hrc7000SysReceivedDataInt(void)
 
 	if (hrc.transmissionEnabled == false) // ignore the LC data when we are transmitting
 	{
-		// EP PI/LC already handled above (before early return). Still feed the UI LC path.
+		// DMR Enhanced Privacy: the voice LC header says if the call is encrypted, the PI header (data type 0, its CRC
+		// with PI_CRC_MASK by the chip) which key and the MI: docs/dmr-ep.md
+		if ((rxSyncClass == SYNC_CLASS_DATA) && hrc7000CrcIsValid() && ((rxDataType == 0) || (rxDataType == 1)))
+		{
+			uint8_t ram[LC_DATA_LENGTH];
+
+			for (int i = 0; i < LC_DATA_LENGTH; i++)
+			{
+				ram[i] = *(MODEM_RX_RAM + i);
+			}
+			if (rxDataType == 0)
+			{
+				dmrEpRxPiHeader(ram);
+			}
+			else
+			{
+				dmrEpRxLc(ram);
+			}
+		}
 		hrc7000HandleLCData(rxSyncClass, NULL);
 	}
 
