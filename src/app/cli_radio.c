@@ -143,10 +143,6 @@ static void state_ep(cli_out_t *out)
     cli_put(out, "ep_iv", "ok=%lu bad=%lu match=%lu resync=%lu", (unsigned long)s->iv_ok, (unsigned long)s->iv_bad,
             (unsigned long)s->iv_match, (unsigned long)s->iv_resync);
     cli_put(out, "ep_late_entries", "%lu", (unsigned long)s->late_entries);
-    cli_put(out, "ep_ready_calls", "%lu", (unsigned long)s->ready_calls);
-    cli_put(out, "ep_keys_read", "ok=%lu failed=%lu", (unsigned long)s->keys_read_ok, (unsigned long)s->keys_read_failed);
-    cli_put(out, "ep_tx", "encrypted=%lu clear_no_slot=%lu clear_no_key=%lu last_slot=%d", (unsigned long)s->tx_encrypted,
-            (unsigned long)s->tx_clear_no_slot, (unsigned long)s->tx_clear_no_key, (int)s->tx_last_slot);
     {
         char hex[21];
         for (int i = 0; i < 10; i++) {

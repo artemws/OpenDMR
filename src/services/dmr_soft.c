@@ -713,7 +713,6 @@ static void soft_transmit(bool rmo, uint32_t reset_at)
     uint8_t ep_alg = 0, ep_key_id = 0, ep_key[DMR_EP_KEY_BYTES];
     bool ep = (ep_slot != CODEPLUG_EP_SLOT_NONE) &&
               dmrEpKeyForSlot((unsigned)ep_slot, &ep_alg, &ep_key_id, ep_key);
-    dmrEpNoteTx(ep_slot, ep); // state ep: why a transmission went out in the clear
     static dmr_ep_t ep_tx; // one transmission at a time: off the stack (the encoder takes most of it)
     uint8_t ep_f_field[4] = {0, 0, 0, 0};
     if (ep) {
