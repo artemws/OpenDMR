@@ -844,12 +844,8 @@ static inline void hrc7000SysReceivedDataInt(void)
 		}
 	}
 
-	// EP (Enhanced Privacy): do not drop the whole receive path when the privacy
-	// indicator is set. Encrypted calls keep that bit on voice/data; rejecting them
-	// left ready intermittent, muted most bursts, and made the talker ID flicker
-	// while the S-meter stayed full. Still reject bad CRC / wrong colour code.
 	if (((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2)) &&
-			((hrc7000CrcIsValid() == false) || (hrc7000CheckColourCodeFilter() == false)))
+			((rxPrivacyIndicator != 0) || (hrc7000CrcIsValid() == false) || (hrc7000CheckColourCodeFilter() == false)))
 	{
 		// Something is not correct
 		return;
@@ -909,16 +905,14 @@ static inline void hrc7000SysReceivedDataInt(void)
 		hrc.skipCount--;
 	}
 
-	// Check for correct received packet.
-	// EP: allow starting RX when the privacy indicator is set (encrypted call LC/PI).
-	// Previously required rxPrivacyIndicator == 0, so EP calls never entered RX_1 cleanly.
-	if (hrc7000CrcIsValid() && (slotState < DMR_STATE_TX_START_1))
+	// Check for correct received packet
+	if (hrc7000CrcIsValid() && (rxPrivacyIndicator == 0) && (slotState < DMR_STATE_TX_START_1))
 	{
 
 		// Start RX
 		if (slotState == DMR_STATE_IDLE)
 		{
-			if (hrc7000CheckColourCodeFilter())// Voice LC Header (clear or encrypted)
+			if (hrc7000CheckColourCodeFilter())// Voice LC Header
 			{
 				codecInit(false);
 				dmrEpRxReset();
