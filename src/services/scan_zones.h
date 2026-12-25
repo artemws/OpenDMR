@@ -43,4 +43,8 @@ bool scan_zones_has(int zone_index);
 void scan_zones_set(int zone_index, bool on); // written at once
 int scan_zones_count(void);                   // how many are chosen
 
+// The priority channel (#548): a channel scan of a zone that has it looks at it every 2 s (channel_screen.c)
+int scan_priority_channel(void);  // its number, 0: none
+void scan_priority_set(int number); // 0: none; written at once
+
 #endif

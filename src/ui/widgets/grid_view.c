@@ -84,7 +84,7 @@ void grid_view_draw_box(int32_t x, int32_t y, int32_t w, int32_t h, bool selecte
 }
 
 // A tile's text: Atkinson Hyperlegible 15 px, anti-aliased, when it has its characters (Latin), else Roboto 17 px
-// with the Han glyphs (17 px, the smallest)
+// (its Cyrillic, #710; Han from the font file at 17 px, the smallest)
 static const font_t *tile_font(const char *text)
 {
     for (const uint8_t *c = (const uint8_t *)text; c && *c; c++) {

@@ -92,6 +92,7 @@
 #include "tx_target.h"
 #include "ysf_hash.h"
 #include "number_entry.h"
+#include "freq_entry.h"
 #include "fm_radio.h"
 #include "scan.h"
 #include "scan_view.h"
@@ -101,6 +102,8 @@
 #include "options.h"
 #include "extra_options.h"
 #include "group_pick.h"
+#include "dstar_your.h"
+#include "dstar_radio.h"
 
 #define FREQ_DIGITS     8 // xxx.xxxxx MHz: the frequency in 10 Hz
 #define FREQ_DOT_AFTER  3
@@ -531,8 +534,7 @@ static void scan_range(uint32_t *low, uint32_t *high)
 
 static scan_kind_t scan_kind(void)
 {
-    return (vfo()->mode == CODEPLUG_MODE_DMR) ? SCAN_DMR : (vfo()->mode == CODEPLUG_MODE_P25) ? SCAN_P25
-         : (vfo()->mode == CODEPLUG_MODE_NXDN) ? SCAN_NXDN : SCAN_ANALOG;
+    return scan_kind_of(vfo()->mode);
 }
 
 static uint32_t scan_dwell(void)
@@ -890,7 +892,7 @@ static bool do_action(keymap_action_t action)
             if (vfo()->mode == CODEPLUG_MODE_YSF) {
                 number_entry_open_dgid(codeplug_ysf_dgid(vfo()), set_dgid); // YSF has no TG: its DG-ID
             } else if (vfo()->mode == CODEPLUG_MODE_DSTAR) {
-                // D-STAR: no TG; YOUR is in the D-STAR settings (the CPS)
+                ui_push(&pick_list_screen, (void *)&dstar_your_list); // D-STAR has no TG: YOUR (#524)
             } else {
                 ui_push(&number_entry_screen, (!v_is_fm()) ? NUMBER_ENTRY_TX_TARGET : NUMBER_ENTRY_DTMF);
             }
@@ -1078,28 +1080,39 @@ static void menu_threshold_change(int direction, uint8_t modifiers)
     scan_threshold_step(direction);
 }
 
-// A limit of the range: 1 MHz a step (a side key held: the VFO's step); the range kept valid
-static void range_change(bool high_edge, int direction, uint8_t modifiers)
+// A limit of the range set (10 Hz): refused (an error beep) when the range would not be valid
+static bool range_set(bool high_edge, uint32_t frequency)
 {
     int n = vfo_screen_current();
     uint32_t low;
     uint32_t high;
-    uint32_t step = (modifiers & (UI_MODIFIER_SK1 | UI_MODIFIER_SK2)) ? vfo_screen_step_of(vfo()) : 100000U;
-    uint32_t *edge;
 
     scan_range(&low, &high);
-    edge = high_edge ? &high : &low;
-    if ((direction < 0) && (*edge < step)) {
-        ui_key_beep(SOUND_ERROR);
-        return;
-    }
-    *edge = (direction > 0) ? (*edge + step) : (*edge - step);
+    *(high_edge ? &high : &low) = frequency;
     if ((low >= high) || !codeplug_frequency_is_valid(low) || !codeplug_frequency_is_valid(high)) {
         ui_key_beep(SOUND_ERROR);
-        return;
+        return false;
     }
     settings.vfo_scan_low[n] = low;
     settings.vfo_scan_high[n] = high;
+    return true;
+}
+
+// A limit of the range: 1 MHz a step (a side key held: the VFO's step); the range kept valid
+static void range_change(bool high_edge, int direction, uint8_t modifiers)
+{
+    uint32_t low;
+    uint32_t high;
+    uint32_t step = (modifiers & (UI_MODIFIER_SK1 | UI_MODIFIER_SK2)) ? vfo_screen_step_of(vfo()) : 100000U;
+    uint32_t edge;
+
+    scan_range(&low, &high);
+    edge = high_edge ? high : low;
+    if ((direction < 0) && (edge < step)) {
+        ui_key_beep(SOUND_ERROR);
+        return;
+    }
+    (void)range_set(high_edge, (direction > 0) ? (edge + step) : (edge - step));
 }
 
 static void menu_low_format(char *buffer, size_t size)
@@ -1128,6 +1141,56 @@ static void menu_low_change(int direction, uint8_t modifiers)
 static void menu_high_change(int direction, uint8_t modifiers)
 {
     range_change(true, direction, modifiers);
+}
+
+// The limits typed (#717): the menu key on them
+static uint32_t range_low(void)
+{
+    uint32_t low;
+    uint32_t high;
+
+    scan_range(&low, &high);
+    return low;
+}
+
+static uint32_t range_high(void)
+{
+    uint32_t low;
+    uint32_t high;
+
+    scan_range(&low, &high);
+    return high;
+}
+
+static bool set_low(uint32_t frequency)
+{
+    if (range_set(false, frequency)) {
+        settings_changed();
+        return true;
+    }
+    return false;
+}
+
+static bool set_high(uint32_t frequency)
+{
+    if (range_set(true, frequency)) {
+        settings_changed();
+        return true;
+    }
+    return false;
+}
+
+static const freq_entry_t low_entry = {TEXT_SCAN_FROM, range_low, set_low};
+static const freq_entry_t high_entry = {TEXT_SCAN_TO, range_high, set_high};
+
+static void menu_low_select(void)
+{
+    ui_push(&freq_entry_screen, (void *)&low_entry);
+}
+
+static void menu_high_select(void)
+{
+    ui_push(&freq_entry_screen, (void *)&high_entry);
 }
 
 // The VFO's step ("12.5 kHz")
@@ -1159,8 +1222,8 @@ static void menu_step_change(int direction, uint8_t modifiers)
 
 static const ui_custom_t menu_stops = {menu_stops_format, menu_stops_change, NULL, true};
 static const ui_custom_t menu_threshold = {menu_threshold_format, menu_threshold_change, NULL, false};
-static const ui_custom_t menu_low = {menu_low_format, menu_low_change, NULL, false};
-static const ui_custom_t menu_high = {menu_high_format, menu_high_change, NULL, false};
+static const ui_custom_t menu_low = {menu_low_format, menu_low_change, menu_low_select, false};
+static const ui_custom_t menu_high = {menu_high_format, menu_high_change, menu_high_select, false};
 static const ui_custom_t menu_step = {menu_step_format, menu_step_change, NULL, false};
 
 static const ui_item_t scan_menu_items[] = {
@@ -1562,6 +1625,7 @@ static void draw(void)
     ysf_call_t ysf;
     dstar_call_t dstar;
     mdc_rx_call_t mdc;
+    mdc_rx_dtmf_t dtmf;
     tetra_result_t tetra;
 
     if ((v->mode == CODEPLUG_MODE_DMR) && !digit_entry_active(&entry) && frame_dmr_call(&call)) {
@@ -1602,6 +1666,11 @@ static void draw(void)
     if ((v->mode == CODEPLUG_MODE_FM) && !digit_entry_active(&entry) && frame_mdc_call(&mdc)) {
         snprintf(buffer, sizeof(buffer), "VFO %c", (vfo_screen_current() == 0) ? 'A' : 'B');
         qso_panel_draw_mdc(&mdc, (v->flag4 & FLAG4_BANDWIDTH_25K) != 0, buffer, power_text(v));
+        return;
+    }
+    if ((v->mode == CODEPLUG_MODE_FM) && !digit_entry_active(&entry) && frame_dtmf(&dtmf)) {
+        snprintf(buffer, sizeof(buffer), "VFO %c", (vfo_screen_current() == 0) ? 'A' : 'B');
+        qso_panel_draw_dtmf(dtmf.symbols, (v->flag4 & FLAG4_BANDWIDTH_25K) != 0, buffer, power_text(v));
         return;
     }
     draw_status_bar(v);
@@ -1677,6 +1746,8 @@ static void draw(void)
         } else if (v->mode == CODEPLUG_MODE_YSF) {
             snprintf(code, sizeof(code), "DG-ID %u", (unsigned)codeplug_ysf_dgid(v));
             chip_row_add(&chips, ICONS_COUNT, code, THEME_COLOUR_TEXT_DIM, false);
+        } else {
+            chip_row_add(&chips, ICONS_COUNT, dstar_radio_your(), THEME_COLOUR_TEXT_DIM, false); // YOUR as sent
         }
     } else if (v->mode == CODEPLUG_MODE_TETRA) {
         // receive only: no cell followed yet (the cell's panel once there is, qso_panel_draw_tetra())

@@ -248,7 +248,7 @@ static bool check_ranges(void)
         CHECK(squelch_defaults[band], 1, 21);
     }
     CHECK(eco_level, 0, 5);               // general_options.c
-    CHECK(apo, 0, 6);
+    CHECK(auto_sleep, 0, 6);
     CHECK(keypad_timer_long, 1, 90);      // 255: a long press took 25.5 s
     CHECK(keypad_timer_repeat, 1, 90);
     CHECK(autolock_timer, 0, 30);

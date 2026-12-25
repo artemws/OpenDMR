@@ -44,7 +44,6 @@ extern const int16_t SOUND_ERROR[];
 extern const int16_t SOUND_TX_TIMEOUT[];
 extern const int16_t SOUND_TOT_WARN[];
 extern const int16_t SOUND_LOW_BATTERY[];
-extern const int16_t SOUND_APO_TRIGGERED[];
 extern const int16_t SOUND_RX_BEGIN[];
 extern const int16_t SOUND_RX_END[];
 extern const int16_t SOUND_RX_TALKER_BEGIN[]; // DMR: a caller identified

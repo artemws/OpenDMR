@@ -68,6 +68,7 @@ FRAME_CALL(frame_m17_call, m17_call_t, m17_radio_call)
 FRAME_CALL(frame_ysf_call, ysf_call_t, ysf_radio_call)
 FRAME_CALL(frame_dstar_call, dstar_call_t, dstar_radio_call)
 FRAME_CALL(frame_mdc_call, mdc_rx_call_t, mdc_rx_call)
+FRAME_CALL(frame_dtmf, mdc_rx_dtmf_t, mdc_rx_dtmf)
 FRAME_CALL(frame_tetra_cell, tetra_result_t, tetra_radio_cell)
 
 int frame_signal_dbm(void)

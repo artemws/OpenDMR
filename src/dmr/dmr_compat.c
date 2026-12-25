@@ -185,7 +185,6 @@ static uint8_t colour_code = 0;
 void dmr_compat_set_channel(const codeplug_channel_t *tuned)
 {
     codeplug_contact_t contact;
-    codeplug_rx_group_t group;
     bool dmo = (tuned->rx_freq == tuned->tx_freq) || (tuned->libre_dmr_flag1 & 0x04); // FORCE_DMO
 
     memcpy(&channel, tuned, sizeof(channel));
@@ -199,12 +198,15 @@ void dmr_compat_set_channel(const codeplug_channel_t *tuned)
     trxDMRID = ((own >= 1) && (own <= 0xFFFFFF)) ? own : codeplug_get_dmr_id();
 
     currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup = 0;
-    if ((tuned->rx_group_list != 0) && codeplug_get_rx_group(tuned->rx_group_list, &group)) {
-        for (int i = 0; (i < group.contact_count) && (i < CODEPLUG_RX_GROUP_CONTACTS); i++) {
-            if (codeplug_get_contact(group.contacts[i], &contact)) {
-                currentRxGroupData.NOT_IN_CODEPLUG_contactsTG[currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup++] =
-                    contact.id;
-            }
+    for (int i = 0; i < CODEPLUG_RX_GROUP_CONTACTS; i++) {
+        int index = codeplug_rx_group_contact(tuned->rx_group_list, i); // 0: none (or no list)
+
+        if (index == 0) {
+            break;
+        }
+        if (codeplug_get_contact(index, &contact)) {
+            currentRxGroupData.NOT_IN_CODEPLUG_contactsTG[currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup++] =
+                contact.id;
         }
     }
 }

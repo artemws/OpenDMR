@@ -27,10 +27,11 @@
  */
 
 /*
- * OpenDMR: MDC1200 received on FM (#472, mdc_rx.h).
+ * OpenDMR: MDC1200 and DTMF received on FM (#472, mdc_rx.h).
  *
  * A caller is shown from its packet till the carrier closes, and MDC_HOLD_MS after (a PTT ID sent at the end, as most
- * radios do, comes just before the carrier goes). A new carrier without a packet takes it away.
+ * radios do, comes just before the carrier goes). A new carrier without a packet takes it away. DTMF the same: the
+ * symbols of a carrier in a row (an ANI, a code typed), into the last heard list when the carrier closes.
  */
 
 #include <stdio.h>
@@ -54,6 +55,9 @@ static bool carrier = false;    // the carrier as the last pass saw it
 static uint32_t hold_from = 0;  // the carrier closed then (or the packet came then, with no carrier)
 static mdc_rx_call_t last;
 static bool shown = false;      // as last told to the screens
+static char dtmf[MDC_RX_DTMF_MAX + 1]; // the DTMF symbols of this carrier (or of the one that closed)
+static uint8_t dtmf_count = 0;
+static bool dtmf_listed = false;       // in the last heard list (its carrier closed)
 
 void mdc_rx_arm(bool fm)
 {
@@ -62,13 +66,41 @@ void mdc_rx_arm(bool fm)
     armed = fm;
     if (!fm) {
         heard = false;
+        dtmf_count = 0;
     }
     taskEXIT_CRITICAL();
 }
 
+static bool held(uint32_t now)
+{
+    return carrier || ((now - hold_from) < MDC_HOLD_MS);
+}
+
 static bool showing(uint32_t now)
 {
-    return heard && (carrier || ((now - hold_from) < MDC_HOLD_MS));
+    return heard && held(now);
+}
+
+static bool dtmf_showing(uint32_t now)
+{
+    return (dtmf_count > 0) && held(now);
+}
+
+// A DTMF symbol: after the others of the carrier (the oldest dropped when full)
+static void heard_dtmf(char symbol, uint32_t now)
+{
+    taskENTER_CRITICAL();
+    if (dtmf_count == MDC_RX_DTMF_MAX) {
+        memmove(dtmf, &dtmf[1], MDC_RX_DTMF_MAX - 1);
+        dtmf_count--;
+    }
+    dtmf[dtmf_count++] = symbol;
+    dtmf[dtmf_count] = '\0';
+    dtmf_listed = false;
+    if (!carrier) {
+        hold_from = now;
+    }
+    taskEXIT_CRITICAL();
 }
 
 void mdc_rx_caller_text(uint16_t unit_id, char *out, int size)
@@ -133,23 +165,46 @@ void mdc_rx_pass(bool has_carrier)
     if (!armed) {
         return;
     }
+    char symbol = 0;
+    uint8_t got;
+
     taskENTER_CRITICAL();
     if (has_carrier && !carrier) {
         heard = false; // another transmission: not the last caller's
+        dtmf_count = 0;
     } else if (!has_carrier && carrier) {
         hold_from = now;
     }
     carrier = has_carrier;
     taskEXIT_CRITICAL();
 
-    if (trx_fsk_rx_poll(coded, sizeof(coded)) && decode(coded, &packet)) {
+    got = trx_fsk_rx_poll(coded, sizeof(coded), &symbol);
+    if ((got & TRX_RX_PACKET) && decode(coded, &packet)) {
         heard_packet(&packet, now);
     }
-    now_shown = showing(now);
+    if (got & TRX_RX_DTMF) {
+        heard_dtmf(symbol, now);
+    }
+    if (!has_carrier && (dtmf_count > 0) && !dtmf_listed) { // the carrier closed: the symbols into the list
+        dtmf_listed = true;
+        last_heard_add_callsign(LAST_HEARD_TS_MDC, dtmf, "DTMF");
+    }
+    now_shown = showing(now) || dtmf_showing(now);
     if (now_shown != shown) {
         shown = now_shown;
         post_signal();
     }
+}
+
+bool mdc_rx_dtmf(mdc_rx_dtmf_t *out)
+{
+    bool show;
+
+    taskENTER_CRITICAL();
+    show = armed && dtmf_showing(systime_get_ms());
+    memcpy(out->symbols, dtmf, sizeof(out->symbols));
+    taskEXIT_CRITICAL();
+    return show;
 }
 
 bool mdc_rx_call(mdc_rx_call_t *out)

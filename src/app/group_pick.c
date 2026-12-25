@@ -63,12 +63,12 @@ static int group_current(void)
 
 static void group_name(int index, char *buffer, size_t size)
 {
-    static codeplug_rx_group_t group; // 84 bytes: not on the UI task stack
+    char name[CODEPLUG_NAME_LENGTH];
 
     if ((index <= 0) || (index >= count)) {
         snprintf(buffer, size, "%s", text(TEXT_NONE));
-    } else if (codeplug_get_rx_group(numbers[index], &group)) {
-        codeplug_text_name(group.name, CODEPLUG_NAME_LENGTH, buffer, size);
+    } else if (codeplug_rx_group_name(numbers[index], name)) {
+        codeplug_text_name(name, CODEPLUG_NAME_LENGTH, buffer, size);
     } else {
         snprintf(buffer, size, "%u", numbers[index]);
     }
@@ -93,8 +93,6 @@ static const ui_pick_list_t group_list = {
 
 bool group_pick_open(uint8_t mode, uint8_t current, void (*picked)(uint8_t number))
 {
-    static codeplug_rx_group_t group;
-
     if ((mode != CODEPLUG_MODE_DMR) && (mode != CODEPLUG_MODE_P25) && (mode != CODEPLUG_MODE_NXDN)) {
         ui_notify(TEXT_KEY_TG_LIST, TEXT_TG_LIST_DIGITAL_ONLY, UI_NOTICE_INFO, NOTICE_MS);
         return false;
@@ -102,7 +100,7 @@ bool group_pick_open(uint8_t mode, uint8_t current, void (*picked)(uint8_t numbe
     count = 0;
     numbers[count++] = 0;
     for (int number = 1; number <= CODEPLUG_RX_GROUPS_MAX; number++) {
-        if (codeplug_get_rx_group(number, &group)) {
+        if (codeplug_rx_group_in_use(number)) {
             numbers[count++] = (uint8_t)number;
         }
     }

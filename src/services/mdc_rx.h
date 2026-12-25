@@ -27,8 +27,8 @@
  */
 
 /*
- * OpenDMR: MDC1200 received on FM (#472): the caller's unit ID (a PTT ID, an emergency, ...) shown as the digital
- * modes' callers are, and in the last heard list. The radio task polls (squelch_check()), the screens read
+ * OpenDMR: MDC1200 and DTMF received on FM (#472): the caller's unit ID (a PTT ID, an emergency, ...), or the DTMF
+ * symbols sent, shown as the digital modes' callers are, and in the last heard list. The radio task polls (squelch_check()), the screens read
  * mdc_rx_call().
  */
 
@@ -47,6 +47,13 @@ typedef struct {
 void mdc_rx_arm(bool fm);           // receive_on(): the FFSK receiver on an FM channel, off on any other
 void mdc_rx_pass(bool has_carrier); // each pass of the squelch on FM: a packet read, the call shown or gone
 bool mdc_rx_call(mdc_rx_call_t *out); // the caller to show now (false: none)
+// DTMF received on FM: the symbols of the carrier ('0' - '9', 'A' - 'D', '*', '#'; the last MDC_RX_DTMF_MAX), shown as
+// an MDC1200 caller is (false: none now)
+#define MDC_RX_DTMF_MAX 20
+typedef struct {
+    char symbols[MDC_RX_DTMF_MAX + 1];
+} mdc_rx_dtmf_t;
+bool mdc_rx_dtmf(mdc_rx_dtmf_t *out);
 
 // The unit ID as shown: a private contact's name with that number (the 4 hex digits read as a decimal number), else
 // the 4 hex digits

@@ -213,7 +213,8 @@ void tx_target_apply(codeplug_channel_t *channel, tx_target_t *target)
         return;
     }
     if (channel->mode == CODEPLUG_MODE_DSTAR) {
-        dstar_radio_set_channel(codeplug_dstar_via_repeater(channel)); // simplex or via the settings' repeater
+        // simplex or via its repeater (the D-STAR settings' or one of the list)
+        dstar_radio_set_channel(codeplug_dstar_via_repeater(channel), codeplug_dstar_repeater(channel));
         return;
     }
     if (channel->mode != CODEPLUG_MODE_DMR) {

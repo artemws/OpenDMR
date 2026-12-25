@@ -343,9 +343,19 @@ static uint16_t tone_word(uint16_t hz)
     return (uint16_t)((((uint32_t)hz * TONE_SCALE) + 5000) / 10000);
 }
 
+// 0x24: on, threshold 24, up to 14 symbols; bit 5 DTMF (not 5-tone). It also takes the tone generator past the Tx
+// pre-emphasis: without it a pair's high tone came 5 - 7 dB over its low one (0.13.0, HackRF 2026-12-24: '3' 697 Hz
+// 353 Hz deviation, 1477 Hz 771), past DTMF's +4 dB twist, and '3' '5' '6' were not decoded; with it both 576 Hz at
+// gain 60. Single tones (start / end, the user tones) keep the pre-emphasis, as they always had
+#define REG_DTMF            0x24
+#define DTMF_ON             0x8C7E
+#define DTMF_OFF            0x8C5E // as the chip has it otherwise (read on FM, 2026-12-24)
+
 void fd68xx_tx_tone(uint16_t hz1, uint16_t hz2, uint8_t gain)
 {
     uint16_t tones = 0;
+
+    trx_spi_write(REG_DTMF, ((hz1 != 0) && (hz2 != 0)) ? DTMF_ON : DTMF_OFF);
 
     if (hz1 != 0) {
         trx_spi_write(REG_TONE1_HZ, tone_word(hz1));
@@ -552,6 +562,13 @@ void fd68xx_tx_fsk(const uint8_t *data, uint32_t length, bool wide)
 #define FSK_RX_ON           0x1000
 #define IRQ_FSK_RX_DONE     0x2000
 #define IRQ_FSK_RX_SYNC     0x0002
+// DTMF received with it: the decoder as the stock firmware sets it (FD6818B's table, the UV-K5 firmware's
+// BK4819_EnableDTMF()): 0x24 DTMF_ON (fd68xx_tx_tone()); a symbol found raises 0x02 bit 11, its code in 0x0B bits
+// 11:8 (0 - 9, A - D, *, #)
+#define REG_DTMF_21         0x21
+#define DTMF_21             0x06D8
+#define REG_DTMF_CODE       0x0B
+#define IRQ_DTMF            0x0800
 
 static void fsk_rx_restart(void)
 {
@@ -576,18 +593,29 @@ void fd68xx_fsk_rx(const uint8_t sync[4], uint8_t length, bool on)
     trx_spi_write(REG_FSK_THRESHOLDS, FSK_FIFO_THRESHOLDS);
     trx_spi_write(REG_FSK_LENGTH, (uint16_t)((length - 1) << 8));
     fsk_rx_restart();
-    trx_spi_write(REG_IRQ_ENABLE, IRQ_FSK_RX_SYNC | IRQ_FSK_RX_DONE);
+    trx_spi_write(REG_DTMF_21, DTMF_21);
+    trx_spi_write(REG_DTMF, DTMF_ON);
+    trx_spi_write(REG_IRQ_ENABLE, IRQ_FSK_RX_SYNC | IRQ_FSK_RX_DONE | IRQ_DTMF);
     trx_spi_write(REG_IRQ, 0);
 }
 
-bool fd68xx_fsk_rx_poll(uint8_t *data, uint8_t length)
+uint8_t fd68xx_fsk_rx_poll(uint8_t *data, uint8_t length, char *dtmf)
 {
+    static const char symbols[] = "0123456789ABCD*#";
+    uint8_t got = 0;
+    uint16_t irq;
+
     if (!(trx_spi_read(REG_FLAGS) & IRQ_PENDING)) {
-        return false;
+        return 0;
     }
     trx_spi_write(REG_IRQ, 0);
-    if (!(trx_spi_read(REG_IRQ) & IRQ_FSK_RX_DONE)) {
-        return false; // the sync: the rest comes
+    irq = trx_spi_read(REG_IRQ);
+    if (irq & IRQ_DTMF) {
+        *dtmf = symbols[(trx_spi_read(REG_DTMF_CODE) >> 8) & 0x0F];
+        got |= TRX_RX_DTMF;
+    }
+    if (!(irq & IRQ_FSK_RX_DONE)) {
+        return got; // the sync: the rest comes
     }
     for (uint8_t i = 0; i < length; i += 2) { // 16 bits at a time, the first byte low
         uint16_t word = trx_spi_read(REG_FSK_FIFO);
@@ -598,7 +626,7 @@ bool fd68xx_fsk_rx_poll(uint8_t *data, uint8_t length)
         }
     }
     fsk_rx_restart(); // the next packet
-    return true;
+    return got | TRX_RX_PACKET;
 }
 
 void fd68xx_af_out(bool on)

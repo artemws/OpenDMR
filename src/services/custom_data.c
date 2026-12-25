@@ -237,7 +237,11 @@ bool custom_data_write(uint32_t type, const uint8_t *data, uint32_t length)
         ok = erase_range(broken, next);
     }
     ok = flash_write(BASE + address, (const uint8_t *)&header, sizeof(header)) && ok;
-    ok = flash_write(BASE + address + sizeof(header), data, length) && ok;
+    if (data) {
+        ok = flash_write(BASE + address + sizeof(header), data, length) && ok;
+    } else {
+        ok = erase_range(address + sizeof(header), address + sizeof(header) + length) && ok;
+    }
     ok = flash_batch_end() && ok;
     if (!ok) {
         debug_log("custom data: block %08lx at 0x%lx: the flash write failed", (unsigned long)type,

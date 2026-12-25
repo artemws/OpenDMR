@@ -58,6 +58,9 @@ typedef struct {
     const font_glyph_t *glyphs;
     const uint8_t *bitmap;
     uint32_t ext; // raw data flash address of the FONT_GLYPH_EXT bitmaps (FWDATA_CONST), 0: none
+    uint16_t more_first; // a second range of codes (Cyrillic, #710), its bitmaps in the same bitmap / ext
+    uint16_t more_count; // 0: none
+    const font_glyph_t *more;
 } font_t;
 
 typedef enum {

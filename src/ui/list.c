@@ -173,7 +173,8 @@ static bool change_value(const ui_item_t *item, int direction, uint8_t modifiers
     return true;
 }
 
-// The left key does something on it: it opens a list or a screen, or it is an action (no value)
+// The left key does something on it: it opens a list or a screen, it is an action (no value), or it types the value
+// (a custom value with select() too: the scan limits' frequency entry)
 static bool item_selectable(const ui_item_t *item)
 {
     switch (item->type) {
@@ -181,14 +182,15 @@ static bool item_selectable(const ui_item_t *item)
         case UI_ITEM_LIST:
             return true;
         case UI_ITEM_CUSTOM:
-            return ((const ui_custom_t *)item->target)->select && !((const ui_custom_t *)item->target)->change;
+            return ((const ui_custom_t *)item->target)->select != NULL;
         default:
             return false;
     }
 }
 
 // The left key on an item; true: it changed something to show. A value (on / off, a choice, a number) is changed
-// with the knob and the left / right keys only: the left key opens, or does what an item without a value does.
+// with the knob and the left / right keys: the left key opens, does what an item without a value does, or types a
+// custom value that has select().
 static bool select_item(const ui_item_t *item)
 {
     switch (item->type) {
@@ -197,7 +199,7 @@ static bool select_item(const ui_item_t *item)
             ui_list_open_item(item);
             return false;
         case UI_ITEM_CUSTOM:
-            if (!((const ui_custom_t *)item->target)->select || ((const ui_custom_t *)item->target)->change) {
+            if (!((const ui_custom_t *)item->target)->select) {
                 return false;
             }
             ((const ui_custom_t *)item->target)->select();
@@ -513,11 +515,12 @@ static void draw(void)
     }
 
     // as the keys sit: on the left the menu key where it does something (select_item()), on a value the knob in its
-    // place (the menu key does nothing there), the arrows in the middle, the back key always on the right
+    // place (the menu key does nothing there; a value it types: the menu key, Edit), the arrows in the middle, the back
+    // key always on the right
     bool value = (selected < l->count) && item_adjustable(&l->items[selected]);
     bool opens = (selected < l->count) && item_selectable(&l->items[selected]);
-    bars_hint_t left = {value ? BARS_KEY_KNOB : BARS_KEY_MENU,
-                        value ? text(TEXT_UI_CHANGE) : (opens ? text(TEXT_UI_SELECT) : NULL)};
+    bars_hint_t left = {(value && !opens) ? BARS_KEY_KNOB : BARS_KEY_MENU,
+                        value ? text(opens ? TEXT_UI_EDIT : TEXT_UI_CHANGE) : (opens ? text(TEXT_UI_SELECT) : NULL)};
     bars_hint_t arrows = {BARS_KEY_ARROWS, text(TEXT_UI_MOVE)};
     bars_hint_t back = {BARS_KEY_BACK, text(TEXT_UI_BACK)};
 

@@ -35,14 +35,16 @@
 #include "widgets.h"
 
 // The scan of the channel and VFO screens (uiChannelMode.c / uiVFOMode.c scanning()): the screen steps to the next
-// channel or frequency when told, the scan decides when. A carrier (FM), timeslot sync (DMR) or a data unit (P25)
-// pauses it shortly, a signal heard pauses it the scan delay (pause mode), as long as it is heard (hold mode), or stops
-// it (stop mode). DMR and P25 take longer to find than a carrier: a step stays longer only where the signal strength
-// rose over the noise floor. The screen runs scan_tick() every SCAN_TICK_MS on its timer.
+// channel or frequency when told, the scan decides when. A carrier (FM), timeslot sync (DMR) or a frame decoded (P25,
+// NXDN, M17, YSF, D-STAR) pauses it shortly, a signal heard pauses it the scan delay (pause mode), as long as it is
+// heard (hold mode), or stops it (stop mode). The digital modes take longer to find than a carrier: a step stays
+// longer only where the signal strength rose over the noise floor. The screen runs scan_tick() every SCAN_TICK_MS on its timer.
 
 #define SCAN_TICK_MS 10
 
-typedef enum { SCAN_ANALOG, SCAN_DMR, SCAN_P25, SCAN_NXDN } scan_kind_t;
+typedef enum { SCAN_ANALOG, SCAN_DMR, SCAN_P25, SCAN_NXDN, SCAN_M17, SCAN_YSF, SCAN_DSTAR } scan_kind_t;
+
+scan_kind_t scan_kind_of(int mode); // a channel's CODEPLUG_MODE_x: how the scan finds a signal there
 
 typedef enum {
     SCAN_KEY_NONE,    // not the scan's: the screen handles it

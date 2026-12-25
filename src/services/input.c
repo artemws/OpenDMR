@@ -68,6 +68,38 @@ static uint32_t next_repeat_ms[UI_KEY_COUNT];
 static bool long_sent[UI_KEY_COUNT];
 static uint32_t release_due; // bit per key: a release ui_post() refused, posted again before anything else of its key
 volatile uint32_t input_cable_keys;
+// The auto sleep: asleep, any key or the knob wakes the radio; that key's events (and the knob's steps) are not posted,
+// nor any key's until all are up. The UI task told by UI_DATA_SLEEP, again until a post goes through
+static volatile bool asleep;
+static bool waking;     // keys still down from the one that woke it
+static bool sleep_told; // the UI task told of the last change
+
+bool input_asleep(void)
+{
+    return asleep;
+}
+
+static void sleep_set(bool on)
+{
+    asleep = on;
+    sleep_told = false;
+}
+
+void input_wake(void)
+{
+    if (asleep) {
+        sleep_set(false);
+    }
+}
+
+static void sleep_tell(void)
+{
+    ui_event_t ev = {.type = UI_EVENT_DATA, .what = UI_DATA_SLEEP};
+
+    if (!sleep_told) {
+        sleep_told = ui_post(&ev);
+    }
+}
 
 static uint32_t long_ms(void)
 {
@@ -135,6 +167,17 @@ static void scan(uint32_t *last, uint32_t now)
     uint32_t changed = keys ^ *last;
     uint8_t modifiers = modifiers_of(keys);
 
+    if (asleep || waking) { // the key that wakes it, and every key until all are up, not posted
+        if (changed) {
+            idle_activity();
+            if (asleep) {
+                sleep_set(false);
+            }
+        }
+        waking = (keys != 0);
+        *last = keys;
+        return;
+    }
     if (changed) {
         idle_activity();
         radio_eco_activity();
@@ -177,7 +220,6 @@ static void input_task(void *arg)
     int last_battery = battery_percent();
     uint32_t last_minute = datetime_now() / 60;
     uint32_t last_data_check = 0;
-    bool auto_off = false;
     bool low_warned = false;
     TickType_t wake = xTaskGetTickCount();
 
@@ -187,7 +229,7 @@ static void input_task(void *arg)
         uint32_t now = systime_get_ms();
         int32_t rotary = rotary_get_count();
 
-        if (power_off_pending() || auto_off) {
+        if (power_off_pending()) {
             power_off_begin();
             // The savers first: a menu's unconfirmed change is put back before the settings are saved, so the
             // settings sector is not erased twice to end as it was
@@ -201,6 +243,11 @@ static void input_task(void *arg)
 
         scan(&last_keys, now);
 
+        if ((rotary != last_rotary) && asleep) { // a knob step wakes it, not posted
+            idle_activity();
+            sleep_set(false);
+            last_rotary = rotary;
+        }
         if (rotary != last_rotary) {
             ui_event_t ev = {.type = UI_EVENT_ROTARY,
                              .modifiers = modifiers_of(last_keys),
@@ -220,7 +267,9 @@ static void input_task(void *arg)
             uint32_t minute = datetime_now() / 60;
 
             last_data_check = now;
-            auto_off = idle_check_1s(); // switched off at the next pass, as with the switch
+            if (idle_check_1s() && !asleep) { // the auto sleep
+                sleep_set(true);
+            }
             if (battery_is_low()) {
                 if (!low_warned) {
                     ui_notify(TEXT_LOW_BATTERY, TEXT_COUNT, UI_NOTICE_ERROR, 3000);
@@ -237,10 +286,13 @@ static void input_task(void *arg)
             }
         }
 
-        display_light_tick(INPUT_PERIOD_MS);
-        aprs_tick();
+        sleep_tell();
+        if (!asleep) { // asleep: no beacons, no message retries (the receiver is off), the light stays off
+            display_light_tick(INPUT_PERIOD_MS);
+            aprs_tick();
+            sms_tick();
+        }
         aprs_heard_tick();
-        sms_tick();
         systime_app_passes++; // alive, for the monitor (systime.c)
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(INPUT_PERIOD_MS));
     }

@@ -66,6 +66,9 @@
 
 #define BEEP_DMR_TX_STOP  0x02 // settings.beep_options
 #define TX_TONE_GAIN_STEP 12   // the air level 1 .. 10 to the Tone1 gain (the UV-K5 firmware sends its tones at 66)
+// DTMF not by the air level: each tone at 72 is 60 % of the channel's deviation together (HackRF 2026-12-24: 768 Hz
+// each on 12.5 kHz, 1536 Hz on 25 kHz; the chip halves each tone of a pair and scales with the bandwidth)
+#define TX_DTMF_GAIN 72
 #define TAIL_MS           300  // the stock firmware sends the tail this long (0x300DD44)
 
 #define POWER_LEVELS 10 // 50 mW ... 10 W, then the user power
@@ -267,8 +270,10 @@ void tx_signal_update(void)
     if ((hz1 == 0) && (hz2 == 0)) {
         trx_tx_tone_end();
     } else {
+        bool pair = (hz1 != RADIO_TX_SILENT) && (hz2 != 0);
+
         trx_tx_tone((hz1 == RADIO_TX_SILENT) ? 0 : hz1, hz2,
-                        (uint8_t)(sound_tx_tones.air_level * TX_TONE_GAIN_STEP));
+                    pair ? TX_DTMF_GAIN : (uint8_t)(sound_tx_tones.air_level * TX_TONE_GAIN_STEP));
     }
     signal_sent[0] = hz1;
     signal_sent[1] = hz2;

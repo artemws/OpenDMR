@@ -1013,4 +1013,4 @@ static const font_glyph_t glyphs[] FLASH_CONST = {
 	{ 8, 11, 0, 4, 8, FONT_GLYPH_EXT | 11394 }, // ſ
 };
 
-const font_t font_atkinson15 FLASH_CONST = { 20, 15, 0x0020, 352, glyphs, bitmap, (uint32_t)bitmap_ext };
+const font_t font_atkinson15 FLASH_CONST = { 20, 15, 0x0020, 352, glyphs, bitmap, (uint32_t)bitmap_ext, 0x0000, 0, 0 };

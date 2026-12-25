@@ -361,6 +361,7 @@ static int scan_zone_count(void)
 }
 
 static codeplug_zone_t scan_zone; // 176 bytes: not on the UI task's stack
+static codeplug_channel_t priority_channel;
 
 static void scan_zone_name(int index, char *buffer, size_t size)
 {
@@ -416,6 +417,41 @@ static const ui_custom_t scan_zones_item = {
     .select = scan_zones_select,
 };
 
+// Priority channel (#548, scan_zones.c): Off or a channel in use, LEFT / RIGHT and the knob step through them
+static void scan_priority_format(char *buffer, size_t size)
+{
+    int number = scan_priority_channel();
+    char name[48];
+
+    if ((number == 0) || !codeplug_get_channel(number, &priority_channel)) {
+        snprintf(buffer, size, "%s", text(TEXT_OFF));
+        return;
+    }
+    codeplug_text_name(priority_channel.name, CODEPLUG_NAME_LENGTH, name, sizeof(name));
+    snprintf(buffer, size, "%d %s", number, name);
+}
+
+static void scan_priority_change(int direction, uint8_t modifiers)
+{
+    int number = scan_priority_channel();
+
+    (void)modifiers;
+    if (number == 0) {
+        number = (direction > 0) ? CODEPLUG_CHANNELS_MIN - 1 : CODEPLUG_CHANNELS_MAX + 1;
+    }
+    for (number += direction; (number >= CODEPLUG_CHANNELS_MIN) && (number <= CODEPLUG_CHANNELS_MAX); number += direction) {
+        if (codeplug_channel_in_use(number)) {
+            break;
+        }
+    }
+    scan_priority_set(number); // past the first or the last: Off
+}
+
+static const ui_custom_t scan_priority = {
+    .format = scan_priority_format,
+    .change = scan_priority_change,
+};
+
 static const ui_item_t radio_options_items[] = {
     {TEXT_BAND_LIMITS, ICONS_COUNT, UI_ITEM_CUSTOM, &band_limits, NULL},
     {TEXT_DMR_FILTER_TIMEOUT, ICONS_COUNT, UI_ITEM_NUMBER, &capture_timeout, NULL},
@@ -424,6 +460,7 @@ static const ui_item_t radio_options_items[] = {
     {TEXT_SCAN_MODE, ICONS_COUNT, UI_ITEM_CHOICE, &options_scan_mode, NULL},
     {TEXT_SCAN_ON_BOOT, ICONS_COUNT, UI_ITEM_BIT, &scan_on_boot, NULL},
     {TEXT_SCAN_ZONES, ICONS_COUNT, UI_ITEM_CUSTOM, &scan_zones_item, NULL},
+    {TEXT_SCAN_PRIORITY, ICONS_COUNT, UI_ITEM_CUSTOM, &scan_priority, NULL},
     {TEXT_BOOT_SCREEN, ICONS_COUNT, UI_ITEM_BIT, &boot_screen, NULL},
     {TEXT_SQUELCH_VHF, ICONS_COUNT, UI_ITEM_CUSTOM, &squelch_vhf, NULL},
     {TEXT_SQUELCH_220, ICONS_COUNT, UI_ITEM_CUSTOM, &squelch_220, NULL},

@@ -255,15 +255,22 @@ static inline void codeplug_set_ysf_dgid(codeplug_channel_t *channel, uint8_t dg
 
 // D-STAR channels (and VFOs): bit 0 of the same byte, with its own tag in unused2 (0xB1: a YSF DG-ID or a colour code
 // left there is not taken for it): via the repeater or hotspot of the D-STAR settings (RPT1 its callsign + module,
-// RPT2 + G), else simplex (DIRECT)
+// RPT2 + G), else simplex (DIRECT). Bits 1 - 6: which repeater (#592), 0 the D-STAR settings', else that number of the
+// codeplug's D-STAR repeater list (dstar_lists.h; one not there: the settings')
 #define CODEPLUG_DSTAR_TAG 0xB1
 static inline bool codeplug_dstar_via_repeater(const codeplug_channel_t *channel)
 {
     return (channel->unused2 == CODEPLUG_DSTAR_TAG) && (channel->tx_colour & 1);
 }
+static inline int codeplug_dstar_repeater(const codeplug_channel_t *channel)
+{
+    return (channel->unused2 == CODEPLUG_DSTAR_TAG) ? ((channel->tx_colour >> 1) & 0x3F) : 0;
+}
 static inline void codeplug_set_dstar_via_repeater(codeplug_channel_t *channel, bool on)
 {
-    channel->tx_colour = on ? 1 : 0;
+    uint8_t repeater = (channel->unused2 == CODEPLUG_DSTAR_TAG) ? (uint8_t)(channel->tx_colour & 0x7E) : 0;
+
+    channel->tx_colour = (uint8_t)(repeater | (on ? 1 : 0));
     channel->unused2 = CODEPLUG_DSTAR_TAG;
 }
 
@@ -323,7 +330,8 @@ bool codeplug_get_channel(int number, codeplug_channel_t *channel);
 #define CODEPLUG_DTMF_CONTACTS_MAX 63
 #define CODEPLUG_DTMF_CODE_LENGTH  16
 #define CODEPLUG_RX_GROUPS_MAX     76
-#define CODEPLUG_RX_GROUP_CONTACTS 32
+#define CODEPLUG_RX_GROUP_CONTACTS 64 // 32 in the list's record, 32 more in a custom data block (#525)
+#define CODEPLUG_RX_GROUP_STORED   32 // in the list's record of the codeplug
 #define CODEPLUG_CONTACT_ID_MIN    1
 #define CODEPLUG_CONTACT_ID_MAX    0xFFFFFF // 16777215, also the number of the all call
 #define CODEPLUG_CONTACT_ID_DIGITS 8
@@ -394,6 +402,11 @@ void codeplug_get_dtmf_durations(codeplug_dtmf_durations_t *durations);
 
 bool codeplug_get_rx_group(int number, codeplug_rx_group_t *group); // number 1 .. CODEPLUG_RX_GROUPS_MAX
 bool codeplug_save_rx_group(int number, const codeplug_rx_group_t *group); // an RX group list in use: its contacts
+bool codeplug_rx_group_in_use(int number);
+bool codeplug_rx_group_name(int number, char name[CODEPLUG_NAME_LENGTH]); // false: not in use
+int codeplug_rx_group_count(int number);                                  // its contacts; 0: not in use
+int codeplug_rx_group_contact(int number, int position); // its contact number at position 0 ..; 0: none (one read,
+                                                         // no list on the stack: the radio task's is small)
 
 // The APRS configurations of the CPS (codeplugAPRS_Config_t, 64 bytes, up to 8 from 0x1588 of the EEPROM part); a
 // channel's aprs_config_index (1 ..) names one. Position fixed point 24 bits: sign bit 23, degrees 22:15, 1/10000 below

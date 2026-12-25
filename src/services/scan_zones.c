@@ -30,12 +30,14 @@
 /*
  * OpenDMR, service: the zones the "all channels" scan covers (#586): a bit a zone in a block of our own in the
  * settings' sector, after the frequency calibration (freq_cal.c, 0x6150). A codeplug written by the CPS may move the
- * zones: the choice is by their place, so it is checked again after one (the manual).
+ * zones: the choice is by their place, so it is checked again after one (the manual). The priority channel (#548) in
+ * its spare bytes: a channel number, 0xFFFF (the blank of a block before it) none.
  */
 
 #include <string.h>
 #include "flash.h"
 #include "scan_zones.h"
+#include "codeplug.h"
 
 #define ADDRESS 0x6160     // after freq_cal.c's block (0x6150, 16 bytes)
 #define MAGIC   0x314E5A53 // "SZN1"
@@ -44,7 +46,8 @@
 typedef struct {
     uint32_t magic;
     uint8_t bits[ZONES / 8];
-    uint8_t spare[3]; // 0xFF
+    uint8_t priority[2]; // the priority channel, little endian; 0xFFFF / out of range: none
+    uint8_t spare;       // 0xFF
 } block_t;
 _Static_assert(sizeof(block_t) == 16, "the block's size is its place in the window");
 
@@ -81,4 +84,24 @@ int scan_zones_count(void)
         n += scan_zones_has(i) ? 1 : 0;
     }
     return n;
+}
+
+int scan_priority_channel(void)
+{
+    int number = block.priority[0] | (block.priority[1] << 8);
+
+    return ((number >= CODEPLUG_CHANNELS_MIN) && (number <= CODEPLUG_CHANNELS_MAX)) ? number : 0;
+}
+
+void scan_priority_set(int number)
+{
+    if ((number < CODEPLUG_CHANNELS_MIN) || (number > CODEPLUG_CHANNELS_MAX)) {
+        number = 0xFFFF;
+    }
+    if (number == (block.priority[0] | (block.priority[1] << 8))) {
+        return;
+    }
+    block.priority[0] = (uint8_t)number;
+    block.priority[1] = (uint8_t)(number >> 8);
+    (void)flash_write(ADDRESS, (const uint8_t *)&block, sizeof(block));
 }

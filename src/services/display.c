@@ -200,6 +200,17 @@ void display_light_key(bool sk1_alone)
     trigger(true);
 }
 
+void display_light_sleep(bool on)
+{
+    if (on) {
+        lit = false;
+        light_left_ms = 0;
+        backlight_set_percent(0);
+    } else {
+        display_apply_brightness();
+    }
+}
+
 void display_light_tick(uint32_t elapsed_ms)
 {
     uint8_t mode = settings.backlight_mode;

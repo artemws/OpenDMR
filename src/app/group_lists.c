@@ -47,7 +47,7 @@
 static uint8_t numbers[CODEPLUG_RX_GROUPS_MAX]; // the RX group lists there are
 static int count;
 static int opened;                // the list open: its position in numbers
-static codeplug_rx_group_t group; // the list open (84 bytes: not on the UI task stack)
+static codeplug_rx_group_t group; // the list open (148 bytes: not on the UI task stack)
 static codeplug_contact_t contact;
 static char box_title[48];
 static message_box_t question;
@@ -212,7 +212,7 @@ static int lists_current(void)
 {
     count = 0;
     for (int number = 1; number <= CODEPLUG_RX_GROUPS_MAX; number++) {
-        if (codeplug_get_rx_group(number, &group)) {
+        if (codeplug_rx_group_in_use(number)) {
             numbers[count++] = (uint8_t)number;
         }
     }
@@ -221,10 +221,10 @@ static int lists_current(void)
 
 static void lists_name(int position, char *buffer, size_t size)
 {
-    static codeplug_rx_group_t shown;
+    char name[CODEPLUG_NAME_LENGTH];
 
-    if ((position >= 0) && (position < count) && codeplug_get_rx_group(numbers[position], &shown)) {
-        codeplug_text_name(shown.name, CODEPLUG_NAME_LENGTH, buffer, size);
+    if ((position >= 0) && (position < count) && codeplug_rx_group_name(numbers[position], name)) {
+        codeplug_text_name(name, CODEPLUG_NAME_LENGTH, buffer, size);
     } else {
         buffer[0] = '\0';
     }
@@ -232,10 +232,8 @@ static void lists_name(int position, char *buffer, size_t size)
 
 static void lists_value(int position, char *buffer, size_t size)
 {
-    static codeplug_rx_group_t shown;
-
-    if ((position >= 0) && (position < count) && codeplug_get_rx_group(numbers[position], &shown)) {
-        snprintf(buffer, size, "%d", shown.contact_count);
+    if ((position >= 0) && (position < count) && codeplug_rx_group_in_use(numbers[position])) {
+        snprintf(buffer, size, "%d", codeplug_rx_group_count(numbers[position]));
     } else {
         buffer[0] = '\0';
     }

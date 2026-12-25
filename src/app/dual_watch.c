@@ -155,8 +155,9 @@ static struct {
 // The zone each channel path was picked in, to go back to it when the path is selected (#457). In RAM only (the
 // settings keep the paths' channels): after a power off, the zone in use (channel_screen_select())
 static int16_t path_zone[2] = {-1, -1};
-// A P25 trunking path's control channel, measured while the radio is on it (#459): when it was last heard and its
-// signal; for the frequency it was measured on (0: none). What the cards show of it, to redraw when that changes
+// A path whose signal is on the air all the time, measured while the radio is on it: a P25 trunking path's control
+// channel (#459: when it was last heard too), a TETRA cell's downlink (#721); for the frequency it was measured on (0:
+// none). What the cards show of it, to redraw when that changes
 static struct {
     uint32_t freq;
     uint32_t cc_ms; // 0: not heard
@@ -373,7 +374,8 @@ static void path_target(int i)
     } else if (paths[i].channel.mode == CODEPLUG_MODE_YSF) {
         ysf_radio_set_channel(codeplug_ysf_dgid(&paths[i].channel), codeplug_channel_ysf_vw(&paths[i].channel));
     } else if (paths[i].channel.mode == CODEPLUG_MODE_DSTAR) {
-        dstar_radio_set_channel(codeplug_dstar_via_repeater(&paths[i].channel));
+        dstar_radio_set_channel(codeplug_dstar_via_repeater(&paths[i].channel),
+                                codeplug_dstar_repeater(&paths[i].channel));
     }
 }
 
@@ -419,9 +421,15 @@ static bool is_trunk(int i)
     return codeplug_channel_p25_trunk(&paths[i].channel);
 }
 
+// Its signal shown while the radio is elsewhere: on the air all the time (a control channel, a TETRA cell)
+static bool measured(int i)
+{
+    return is_trunk(i) || (paths[i].channel.mode == CODEPLUG_MODE_TETRA);
+}
+
 static bool trunk_measured(int i)
 {
-    return is_trunk(i) && (trunk[i].freq != 0) && (trunk[i].freq == paths[i].channel.rx_freq);
+    return measured(i) && (trunk[i].freq != 0) && (trunk[i].freq == paths[i].channel.rx_freq);
 }
 
 // The CC tag on a trunking path's card: its control channel heard lately
@@ -438,18 +446,18 @@ static int8_t s_level(int dbm)
     return (int8_t)(meter.s_units + (meter.over_s9 / 10));
 }
 
-// The path on the radio, a P25 trunking one: its control channel and signal measured (after the retune settled);
-// true: what its card shows of them changed (either path: a CC tag goes out by itself)
+// The path on the radio, a P25 trunking or TETRA one: its signal measured (after the retune settled), a trunking
+// one's control channel too; true: what its card shows of them changed (either path: a CC tag goes out by itself)
 static bool trunk_watch(uint32_t now, uint32_t elapsed)
 {
     bool changed = false;
 
-    if (is_trunk(current) && (elapsed >= DW_SETTLE_MS)) {
+    if (measured(current) && (elapsed >= DW_SETTLE_MS)) {
         if (trunk[current].freq != paths[current].channel.rx_freq) {
             trunk[current].freq = paths[current].channel.rx_freq;
             trunk[current].cc_ms = 0;
         }
-        if (p25_radio_control_heard()) {
+        if (is_trunk(current) && p25_radio_control_heard()) {
             trunk[current].cc_ms = (now != 0) ? now : 1; // 0: not heard (not now | 1: after now)
         }
         trunk[current].dbm = (int16_t)frame_signal_dbm();
@@ -786,6 +794,7 @@ static bool path_caller(const codeplug_channel_t *ch, char *who, size_t size, ui
     ysf_call_t ysf;
     dstar_call_t dstar;
     mdc_rx_call_t mdc;
+    mdc_rx_dtmf_t dtmf;
     uint32_t number;
 
     *id = 0;
@@ -833,12 +842,17 @@ static bool path_caller(const codeplug_channel_t *ch, char *who, size_t size, ui
             }
             snprintf(who, size, "%s", dstar.my1);
             return true;
-        case CODEPLUG_MODE_FM: // an MDC1200 caller: its contact's name, else the 4 hex digits (as the call panel, #472)
-            if (!frame_mdc_call(&mdc)) {
-                return false;
+        case CODEPLUG_MODE_FM: // an MDC1200 caller: its contact's name, else the 4 hex digits (as the call panel, #472);
+                               // else DTMF received: its symbols
+            if (frame_mdc_call(&mdc)) {
+                mdc_rx_caller_text(mdc.unit_id, who, (int)size);
+                return true;
             }
-            mdc_rx_caller_text(mdc.unit_id, who, (int)size);
-            return true;
+            if (frame_dtmf(&dtmf)) {
+                snprintf(who, size, "DTMF %s", dtmf.symbols);
+                return true;
+            }
+            return false;
         default:
             return false;
     }
@@ -1055,8 +1069,8 @@ static void draw_panel(int i, int tx)
         }
     }
 
-    // The S meter's bar: the signal while receiving; a trunking path's control channel as last measured (#459); else
-    // unlit (its place kept: nothing moves)
+    // The S meter's bar: the signal while receiving; a trunking path's control channel (#459) or a TETRA cell (#721)
+    // as last measured; else unlit (its place kept: nothing moves)
     s_meter_data_t meter = {.active = true, .open = receiving && frame_receiving()};
 
     s_meter_set_signal(&meter, receiving ? frame_signal_dbm() : (trunk_measured(i) ? trunk[i].dbm : -200));

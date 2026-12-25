@@ -276,12 +276,11 @@ static void step_value(uint8_t *value, int direction, int min, int max)
 
 static void step_rx_group(int direction)
 {
-    codeplug_rx_group_t group;
     int number = edit->rx_group_list;
 
     do {
         number += direction;
-    } while ((number > 0) && (number <= CODEPLUG_RX_GROUPS_MAX) && !codeplug_get_rx_group(number, &group));
+    } while ((number > 0) && (number <= CODEPLUG_RX_GROUPS_MAX) && !codeplug_rx_group_in_use(number));
     if ((number >= 0) && (number <= CODEPLUG_RX_GROUPS_MAX)) {
         edit->rx_group_list = (uint8_t)number;
     }
@@ -584,7 +583,7 @@ static void format_item(int item, char *label, size_t label_size, char *out, siz
             } else if (is_dstar()) {
                 snprintf(label, label_size, "RPT");
                 if (codeplug_dstar_via_repeater(edit)) {
-                    dstar_radio_repeater(out, size); // "VA3BPF B" (the D-STAR settings), or "-" if none set
+                    dstar_radio_repeater(codeplug_dstar_repeater(edit), out, size); // "VA3BPF B", or "-" if none set
                 } else {
                     snprintf(out, size, "DIRECT");
                 }
@@ -610,10 +609,10 @@ static void format_item(int item, char *label, size_t label_size, char *out, siz
             } else if (number == 0) {
                 snprintf(out, size, "%s", text(TEXT_NONE));
             } else if (item == ITEM_TG_LIST) {
-                codeplug_rx_group_t group;
+                char name[CODEPLUG_NAME_LENGTH];
 
-                if (codeplug_get_rx_group((int)number, &group)) {
-                    codeplug_text_name(group.name, CODEPLUG_NAME_LENGTH, out, size);
+                if (codeplug_rx_group_name((int)number, name)) {
+                    codeplug_text_name(name, CODEPLUG_NAME_LENGTH, out, size);
                 } else {
                     snprintf(out, size, "%u", number);
                 }

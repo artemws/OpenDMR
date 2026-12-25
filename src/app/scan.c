@@ -39,6 +39,10 @@
 #include "dmr.h"
 #include "p25_radio.h"
 #include "nxdn_radio.h"
+#include "m17_radio.h"
+#include "ysf_radio.h"
+#include "dstar_radio.h"
+#include "codeplug.h"
 #include "scan.h"
 #include "custom_data.h"
 #include "dual_watch.h"
@@ -57,12 +61,34 @@
 // floor: the HR_C7000 found the DMR sync 100 to 300 ms after the retune (measured, 50 mW a metre away)
 #define DIGITAL_STEP_MS 50
 #define SIGNAL_WAIT_MS  400
+// D-STAR joined late: its frames confirmed by the next data sync (every 420 ms) after the one that found them
+#define DSTAR_WAIT_MS   900
 #define STAR_HOLD_MS    5000 // * held on a paused one: it stays there until the release or the long press
 #define SIGNAL_RISE     8    // raw steps (about dB): the floor moved 76 - 82 from one frequency to another
 #define FLOOR_WEIGHT    8    // the floor: a moving average of the steps without a signal
 
 enum { MODE_HOLD, MODE_PAUSE, MODE_STOP }; // settings.scan_mode_pause
 enum { STATE_SCANNING, STATE_SHORT_PAUSED, STATE_PAUSED, STATE_HELD }; // held: UP / DOWN paused it there
+
+scan_kind_t scan_kind_of(int mode)
+{
+    switch (mode) {
+        case CODEPLUG_MODE_DMR:
+            return SCAN_DMR;
+        case CODEPLUG_MODE_P25:
+            return SCAN_P25;
+        case CODEPLUG_MODE_NXDN:
+            return SCAN_NXDN;
+        case CODEPLUG_MODE_M17:
+            return SCAN_M17;
+        case CODEPLUG_MODE_YSF:
+            return SCAN_YSF;
+        case CODEPLUG_MODE_DSTAR:
+            return SCAN_DSTAR;
+        default:
+            return SCAN_ANALOG; // FM, AM, SSB (a carrier); TETRA too
+    }
+}
 
 uint32_t scan_dwell_ms(scan_kind_t kind)
 {
@@ -129,20 +155,26 @@ static bool found(const scan_t *scan, scan_kind_t kind, uint32_t now)
             return p25_radio_heard_within(now - scan->step_ms);
         case SCAN_NXDN:
             return nxdn_radio_heard_within(now - scan->step_ms);
+        case SCAN_M17: // #723: these had the FM chip's carrier, which a digital channel never gives
+            return m17_radio_heard_within(now - scan->step_ms);
+        case SCAN_YSF:
+            return ysf_radio_heard_within(now - scan->step_ms);
+        case SCAN_DSTAR:
+            return dstar_radio_heard_within(now - scan->step_ms);
         default:
             return radio_has_carrier();
     }
 }
 
-// DMR / P25 while the step runs: the signal over the floor keeps the step for its sync
-static void signal_check(scan_t *scan)
+// A digital channel while the step runs: the signal over the floor keeps the step for its sync
+static void signal_check(scan_t *scan, scan_kind_t kind)
 {
     uint16_t samples;
     uint8_t peak = radio_scan_peak(&samples);
 
     if (!scan->waiting && (samples > 0) && (scan->floor != 0) && (peak >= (scan->floor + SIGNAL_RISE))) {
         scan->waiting = true;
-        scan->due_ms = scan->step_ms + SIGNAL_WAIT_MS;
+        scan->due_ms = scan->step_ms + ((kind == SCAN_DSTAR) ? DSTAR_WAIT_MS : SIGNAL_WAIT_MS);
     }
 }
 
@@ -261,7 +293,7 @@ bool scan_tick(scan_t *scan, scan_kind_t kind)
         return false;
     }
     if (digital && (scan->state == STATE_SCANNING)) {
-        signal_check(scan);
+        signal_check(scan, kind);
     }
     if ((scan->state == STATE_SCANNING) && ((now - scan->step_ms) >= SETTLE_MS) && found(scan, kind, now)) {
         scan->state = STATE_SHORT_PAUSED;

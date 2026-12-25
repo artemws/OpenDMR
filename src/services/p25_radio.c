@@ -305,16 +305,19 @@ void p25_radio_set_target(uint16_t nac, uint16_t tgid)
 static void load_rx_group(void)
 {
     codeplug_channel_t channel;
-    codeplug_rx_group_t group;
     codeplug_contact_t contact;
 
     rx_group_count = 0;
-    if (!radio_get_channel(&channel) || (channel.rx_group_list == 0) ||
-        !codeplug_get_rx_group(channel.rx_group_list, &group)) {
+    if (!radio_get_channel(&channel) || (channel.rx_group_list == 0)) {
         return;
     }
-    for (int i = 0; i < group.contact_count; i++) {
-        if (codeplug_get_contact(group.contacts[i], &contact) && (contact.call_type == CODEPLUG_CALL_GROUP) &&
+    for (int i = 0; i < CODEPLUG_RX_GROUP_CONTACTS; i++) {
+        int index = codeplug_rx_group_contact(channel.rx_group_list, i); // 0: after the last one
+
+        if (index == 0) {
+            break;
+        }
+        if (codeplug_get_contact(index, &contact) && (contact.call_type == CODEPLUG_CALL_GROUP) &&
             (contact.id != 0) && (contact.id <= UINT16_MAX)) {
             rx_group[rx_group_count++] = (uint16_t)contact.id;
         }

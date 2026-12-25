@@ -134,6 +134,22 @@ void panel_init(void)
     panel_write_cmd(0x29); // display on
 }
 
+void panel_sleep(bool on)
+{
+    panel_bus_take();
+    panel_write_cmd(on ? 0x28 : 0x11); // display off / sleep out
+    if (on) {
+        panel_write_cmd(0x10); // sleep in
+    }
+    panel_bus_give();
+    if (!on) {
+        vTaskDelay(pdMS_TO_TICKS(120)); // ST7789: 120 ms after a sleep out before the next sleep command, 5 ms for others
+        panel_bus_take();
+        panel_write_cmd(0x29); // display on
+        panel_bus_give();
+    }
+}
+
 // Pixels [x0, x1) x [y0, y1), colour RGB565 as the panel takes it
 void panel_fill(int x0, int y0, int x1, int y1, uint16_t colour)
 {

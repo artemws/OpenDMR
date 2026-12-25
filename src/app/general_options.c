@@ -53,9 +53,9 @@
 #define BATTERY_CAL_ZERO   5 // lower 4 bits: 0.1 V units from -0.5 V (0) to +0.5 V (10)
 #define BATTERY_CAL_MAX    10
 #define ECO_LEVEL_MAX      5
-#define APO_MINUTES_A_UNIT 30
-#define APO_SKIPPED        5 // 150 min isn't offered: 0, 30, 60, 90, 120, 180 min
-#define APO_MAX            6
+#define SLEEP_UNIT_MIN     30
+#define SLEEP_SKIPPED      5 // 150 min isn't offered: 0, 30, 60, 90, 120, 180 min
+#define SLEEP_MAX          6
 #define HOTSPOT_TYPES      3 // off, MMDVM, BlueDV
 #define GPS_MODES          4 // settings.gps: gps.h GPS_MODE_x
 
@@ -202,56 +202,56 @@ static const ui_bit_t safe_power_on = {
     .mask = SETTINGS_BIT_SAFE_POWER_ON,
 };
 
-/* Auto power off: 30 min units, 150 min skipped */
+/* Auto sleep: 30 min units, 150 min skipped */
 
-static void apo_format(char *buffer, size_t size)
+static void sleep_format(char *buffer, size_t size)
 {
-    if (settings.apo == 0) {
+    if (settings.auto_sleep == 0) {
         snprintf(buffer, size, "%s", text(TEXT_NO));
     } else {
-        snprintf(buffer, size, "%u", (unsigned)(settings.apo * APO_MINUTES_A_UNIT));
+        snprintf(buffer, size, "%u", (unsigned)(settings.auto_sleep * SLEEP_UNIT_MIN));
     }
 }
 
-static void apo_change(int direction, uint8_t modifiers)
+static void sleep_change(int direction, uint8_t modifiers)
 {
-    int value = settings.apo + direction;
+    int value = settings.auto_sleep + direction;
 
     (void)modifiers;
-    if (value == APO_SKIPPED) {
+    if (value == SLEEP_SKIPPED) {
         value += direction;
     }
-    settings.apo = (uint8_t)CLAMP(value, 0, APO_MAX);
+    settings.auto_sleep = (uint8_t)CLAMP(value, 0, SLEEP_MAX);
 }
 
-static const ui_custom_t apo = {
-    .format = apo_format,
-    .change = apo_change,
+static const ui_custom_t auto_sleep = {
+    .format = sleep_format,
+    .change = sleep_change,
 };
 
-/* Auto power off with RF: only when the auto power off is on */
+/* Auto sleep with RF (a signal heard counts as a key): only when the auto sleep is on */
 
-static void apo_with_rf_format(char *buffer, size_t size)
+static void sleep_with_rf_format(char *buffer, size_t size)
 {
-    if (settings.apo == 0) {
+    if (settings.auto_sleep == 0) {
         snprintf(buffer, size, "%s", text(TEXT_N_A));
     } else {
-        snprintf(buffer, size, "%s", text((settings.bitfield_options & SETTINGS_BIT_APO_WITH_RF) ? TEXT_ON : TEXT_OFF));
+        snprintf(buffer, size, "%s", text((settings.bitfield_options & SETTINGS_BIT_SLEEP_WITH_RF) ? TEXT_ON : TEXT_OFF));
     }
 }
 
-static void apo_with_rf_change(int direction, uint8_t modifiers)
+static void sleep_with_rf_change(int direction, uint8_t modifiers)
 {
     (void)modifiers;
-    if (settings.apo != 0) {
-        settings.bitfield_options = (direction > 0) ? (settings.bitfield_options | SETTINGS_BIT_APO_WITH_RF)
-                                                    : (settings.bitfield_options & ~SETTINGS_BIT_APO_WITH_RF);
+    if (settings.auto_sleep != 0) {
+        settings.bitfield_options = (direction > 0) ? (settings.bitfield_options | SETTINGS_BIT_SLEEP_WITH_RF)
+                                                    : (settings.bitfield_options & ~SETTINGS_BIT_SLEEP_WITH_RF);
     }
 }
 
-static const ui_custom_t apo_with_rf = {
-    .format = apo_with_rf_format,
-    .change = apo_with_rf_change,
+static const ui_custom_t sleep_with_rf = {
+    .format = sleep_with_rf_format,
+    .change = sleep_with_rf_change,
     .is_bool = true,
 };
 
@@ -463,8 +463,8 @@ static const ui_item_t general_options_items[] = {
     {TEXT_BATTERY_CALIBRATION, ICONS_COUNT, UI_ITEM_CUSTOM, &battery_cal, NULL},
     {TEXT_ECO_LEVEL, ICONS_COUNT, UI_ITEM_NUMBER, &eco_level, NULL},
     {TEXT_SAFE_POWER_ON, ICONS_COUNT, UI_ITEM_BIT, &safe_power_on, NULL},
-    {TEXT_AUTO_POWER_OFF, ICONS_COUNT, UI_ITEM_CUSTOM, &apo, NULL},
-    {TEXT_APO_WITH_RF, ICONS_COUNT, UI_ITEM_CUSTOM, &apo_with_rf, NULL},
+    {TEXT_AUTO_SLEEP, ICONS_COUNT, UI_ITEM_CUSTOM, &auto_sleep, NULL},
+    {TEXT_SLEEP_WITH_RF, ICONS_COUNT, UI_ITEM_CUSTOM, &sleep_with_rf, NULL},
     {TEXT_SATELLITE_SHORT, ICONS_COUNT, UI_ITEM_CUSTOM, &satellite, NULL},
     {TEXT_SAT_FILTER_ELEVATION, ICONS_COUNT, UI_ITEM_CUSTOM, &sat_elevation, NULL},
     {TEXT_GPS, ICONS_COUNT, UI_ITEM_CUSTOM, &gps, NULL},

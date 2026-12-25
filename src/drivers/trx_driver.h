@@ -114,7 +114,7 @@ typedef struct {
     void (*set_tx_tone)(uint16_t tone);
     bool (*rx_tone_detected)(uint16_t tone);
     void (*fsk_rx)(const uint8_t sync[4], uint8_t length, bool on);
-    bool (*fsk_rx_poll)(uint8_t *data, uint8_t length);
+    uint8_t (*fsk_rx_poll)(uint8_t *data, uint8_t length, char *dtmf);
 
     /* Frequency detection (trx.h trx_freq_count()); NULL: the chip has none */
     void (*freq_count)(bool on);

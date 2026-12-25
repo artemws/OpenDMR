@@ -346,7 +346,7 @@ static void digital_defaults(void)
         break;
     case CODEPLUG_MODE_DSTAR:
         codeplug_set_dstar_via_repeater(&channel, false);
-        dstar_radio_set_channel(false);
+        dstar_radio_set_channel(false, 0);
         break;
     default:
         break;

@@ -48,6 +48,9 @@ void radio_start(void); // the radio task
 void radio_set_channel(const codeplug_channel_t *channel);
 bool radio_get_channel(codeplug_channel_t *channel); // the channel given; false: none
 void radio_retune(void); // the channel tuned again (a new frequency correction, freq_cal.h)
+// The auto sleep (app/sleep.c): the receiver off (no channel tuned, nothing transmitted), the channel given since kept;
+// awake again: tuned to it
+void radio_sleep(bool on);
 uint32_t radio_rx_frequency(void);                   // 0: no channel
 uint32_t radio_tx_frequency(void); // transmitting: the frequency on the air (10 Hz); 0: not transmitting
 // Transmitting FM: the carrier moved to frequency (10 Hz) without ending the transmission (a satellite's uplink

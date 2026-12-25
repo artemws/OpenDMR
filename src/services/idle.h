@@ -31,11 +31,12 @@
 
 #include <stdbool.h>
 
-// The auto power off and the auto lock (applicationMain.c apoTick() and the autolock timer of the main firmware): the
+// The auto sleep and the auto lock (applicationMain.c apoTick() and the autolock timer of the main firmware): the
 // input task tells the activity (a key, the knob) and checks each second
 void idle_activity(void);
-// Each second (the input task): true when the auto power off time is over (the caller switches off, as with the
-// switch); the auto lock is asked of the home screens with UI_DATA_AUTOLOCK
+// Each second (the input task): true when the auto sleep time is over (the input task puts the radio to sleep); the
+// auto lock is asked of the home screens with UI_DATA_AUTOLOCK
 bool idle_check_1s(void);
+void idle_sleep_now(void); // the next check says so (the command line's "sleep")
 
 #endif

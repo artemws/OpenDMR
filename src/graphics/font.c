@@ -73,11 +73,15 @@ uint32_t font_utf8_next(const char **text)
 
 static const font_glyph_t *get_glyph(const font_t *font, uint32_t code)
 {
-    if ((code < font->first) || (code >= (font->first + font->count))) {
+    const font_glyph_t *glyph;
+
+    if ((code >= font->first) && (code < (font->first + font->count))) {
+        glyph = &font->glyphs[code - font->first];
+    } else if ((code >= font->more_first) && (code < (font->more_first + font->more_count))) {
+        glyph = &font->more[code - font->more_first];
+    } else {
         return NULL;
     }
-
-    const font_glyph_t *glyph = &font->glyphs[code - font->first];
 
     // an accented letter without the firmware data: not there (a font file's, else '?')
     if ((glyph->offset == FONT_GLYPH_NONE) || ((glyph->offset & FONT_GLYPH_EXT) && !fwdata_ok())) {

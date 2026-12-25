@@ -59,6 +59,8 @@ void qso_panel_draw_dstar(const dstar_call_t *call, const char *channel_name, co
 // An MDC1200 caller on FM (#472): its unit ID large (a private contact's name with that number instead), "MDC1200"
 // (and the ID under a name) below it, "FM" in the bottom bar
 void qso_panel_draw_mdc(const mdc_rx_call_t *call, bool wide, const char *channel_name, const char *power);
+// DTMF received on FM: the symbols large, "DTMF" below them, "FM" in the bottom bar
+void qso_panel_draw_dtmf(const char *symbols, bool wide, const char *channel_name, const char *power);
 // The TETRA cell followed (#669, receive only): its network (MCC-MNC) large, the country of the MCC under it, the
 // location area and the colour code over the S meter, "TETRA" in the bottom bar
 void qso_panel_draw_tetra(const tetra_result_t *cell, const char *channel_name);

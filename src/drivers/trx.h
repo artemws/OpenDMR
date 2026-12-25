@@ -112,8 +112,11 @@ bool trx_freq_count_read(uint32_t *frequency); // the reading done (10 Hz); fals
 void trx_css_scan(bool on);       // the tone squelch off, the CTCSS / DCS scan on; off: no tone (set the channel's again)
 uint16_t trx_css_scan_read(void); // a DCS code (tones.h TONES_DCS ...), CTCSS in 0.1 Hz (not rounded), CODEPLUG_CSS_NONE
 // The FFSK 1200 / 1800 Hz receiver (MDC1200): after the 4 sync bytes (either polarity), length bytes in the sync's
-// polarity as given; off as well before transmitting (trx_tx_fsk() leaves it off). Poll: true with a packet in data
+// polarity as given; off as well before transmitting (trx_tx_fsk() leaves it off). The DTMF decoder with it. Poll:
+// TRX_RX_PACKET with a packet in data, TRX_RX_DTMF with a DTMF symbol in *dtmf ('0' - '9', 'A' - 'D', '*', '#')
+#define TRX_RX_PACKET 0x01
+#define TRX_RX_DTMF   0x02
 void trx_fsk_rx(const uint8_t sync[4], uint8_t length, bool on);
-bool trx_fsk_rx_poll(uint8_t *data, uint8_t length);
+uint8_t trx_fsk_rx_poll(uint8_t *data, uint8_t length, char *dtmf);
 
 #endif

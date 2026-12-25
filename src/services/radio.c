@@ -408,6 +408,18 @@ void radio_set_channel(const codeplug_channel_t *new_channel)
     }
 }
 
+void radio_sleep(bool on)
+{
+    taskENTER_CRITICAL();
+    if (on != rs.asleep) {
+        rs.asleep = on;
+        rs.channel_gen++;
+        rs.has_new_channel = true;
+    }
+    taskEXIT_CRITICAL();
+    radio_wake();
+}
+
 void radio_retune(void)
 {
     taskENTER_CRITICAL();

@@ -48,6 +48,7 @@
 #include "key_settings.h"
 #include "dual_watch.h"
 #include "power.h"
+#include "idle.h"
 #include "input.h"
 #include "cli.h"
 
@@ -56,7 +57,7 @@
 // The screens with a name in the state (the others: "other")
 extern const ui_screen_t channel_screen, vfo_screen, dual_watch_screen, channel_details_screen, fm_radio_screen,
     gps_screen, rssi_screen, satellite_screen, last_heard_screen, number_entry_screen, pin_screen, cps_screen,
-    hotspot_screen, message_box_screen, calibration_screen, freq_cal_screen, ident_screen;
+    hotspot_screen, message_box_screen, calibration_screen, freq_cal_screen, ident_screen, freq_entry_screen;
 
 static const struct {
     const ui_screen_t *screen;
@@ -76,6 +77,7 @@ static const struct {
     {&satellite_screen, "satellite"},
     {&last_heard_screen, "last_heard"},
     {&number_entry_screen, "number_entry"},
+    {&freq_entry_screen, "freq_entry"},
     {&pin_screen, "pin"},
     {&cps_screen, "cps"},
     {&hotspot_screen, "hotspot"},
@@ -367,6 +369,15 @@ static void run_power_off(cli_args_t *args, cli_out_t *out)
         return;
     }
     power_off_request();
+    cli_ok(out);
+}
+
+// sleep: the auto sleep now (the input task at its next second check); a key or the knob wakes the radio, a "key" from
+// the cable too
+static void run_sleep(cli_args_t *args, cli_out_t *out)
+{
+    (void)args;
+    idle_sleep_now();
     cli_ok(out);
 }
 
@@ -811,8 +822,10 @@ const cli_command_t cli_ui_commands[] = {
     {"knob", "", run_knob},
     // ptt on|off: the PTT pressed or released; press|release: held, scanned by the input task (long, repeats)
     {"ptt", "", run_ptt},
-    // power off: saved as at power off, then dark as after the auto power off (the knob on: the power stays on)
+    // power off: saved as at power off, then dark (the knob on: the power stays on)
     {"power off", "", run_power_off},
+    // sleep: the auto sleep now; a key (or "key" here) wakes the radio
+    {"sleep", "", run_sleep},
     // set [vfo=A|B] KEY=VALUE ...: the VFO or the channel shown (vfo=: that VFO, whatever is shown), as the keys would (a VFO saved at power off, a channel's until
     // it is loaded again): rx= tx= (10 Hz) mode=FM|DMR|AM|USB|LSB|P25|NXDN|M17|YSF|D-STAR ts=1|2 power=0-10 (0: the master's) sql=0-21
     // bw=12.5|25 rx_tone= tx_tone=none|88.5|D023N|D023I; the mode's value: cc= (DMR) nac= (P25, hex) ran= (NXDN)

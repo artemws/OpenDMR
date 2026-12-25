@@ -40,6 +40,7 @@
 #include "task.h"
 #include "flash.h"
 #include "codeplug.h"
+#include "custom_data.h"
 #include "power.h"
 #include "tones.h"
 
@@ -685,7 +686,15 @@ int codeplug_set_all_power(uint8_t power)
 
 _Static_assert(offsetof(codeplug_contact_t, index) == CONTACT_SIZE, "a contact is 24 bytes in the codeplug");
 _Static_assert(sizeof(codeplug_dtmf_contact_t) == DTMF_CONTACT_SIZE, "a DTMF contact is 32 bytes in the codeplug");
-_Static_assert(offsetof(codeplug_rx_group_t, contact_count) == RX_GROUP_SIZE, "an RX group list is 80 bytes");
+_Static_assert(offsetof(codeplug_rx_group_t, contacts) + (CODEPLUG_RX_GROUP_STORED * 2) == RX_GROUP_SIZE,
+               "an RX group list is 80 bytes");
+
+// TG list places 33 .. 64 (#525): custom data block CUSTOM_DATA_TYPE_RX_GROUP_MORE, a version byte (1), 3 reserved,
+// then 32 contact numbers (little endian) a list, 0 (or 0xFFFF) after the last one; read only after a full record
+#define RX_GROUP_MORE         (CODEPLUG_RX_GROUP_CONTACTS - CODEPLUG_RX_GROUP_STORED)
+#define RX_GROUP_MORE_HEADER  4
+#define RX_GROUP_MORE_VERSION 1
+#define RX_GROUP_MORE_LENGTH  (RX_GROUP_MORE_HEADER + (CODEPLUG_RX_GROUPS_MAX * RX_GROUP_MORE * 2))
 
 // A contact: its number | its call type << 24, CONTACT_FREE when free (4 KB; the original keeps 8 KB). The lists and
 // the lookups of the callers use it instead of reading the flash
@@ -878,16 +887,20 @@ bool codeplug_delete_contact(int index)
     return codeplug_save_contact(index, &contact);
 }
 
+// A list read or written by the UI task (codeplug_contact_in_rx_group(), codeplug_save_rx_group()): 148 bytes, one
+// for both, not on the stack
+static codeplug_rx_group_t ui_group;
+
 bool codeplug_contact_in_rx_group(int index)
 {
-    static codeplug_rx_group_t group; // 84 bytes: not on the stack (UI task only)
+    codeplug_rx_group_t *g = &ui_group;
 
     for (int number = 1; number <= CODEPLUG_RX_GROUPS_MAX; number++) {
-        if (!codeplug_get_rx_group(number, &group)) {
+        if (!codeplug_get_rx_group(number, g)) {
             continue;
         }
-        for (int i = 0; i < group.contact_count; i++) {
-            if (group.contacts[i] == index) {
+        for (int i = 0; i < g->contact_count; i++) {
+            if (g->contacts[i] == index) {
                 return true;
             }
         }
@@ -969,6 +982,31 @@ bool codeplug_get_aprs_config(int index, codeplug_aprs_config_t *config)
            ((magic == APRS_MAGIC_VERSION) || (magic == APRS_MAGIC_VERSION_3));
 }
 
+// The address of list number's places 33 .. 64 in their block; 0: no block (made when make), or another version
+static uint32_t rx_group_more(int number, bool make)
+{
+    uint32_t length = 0;
+    uint32_t address = custom_data_find(CUSTOM_DATA_TYPE_RX_GROUP_MORE, &length);
+    uint8_t version = 0;
+
+    if ((address == 0) && make && custom_data_write(CUSTOM_DATA_TYPE_RX_GROUP_MORE, NULL, RX_GROUP_MORE_LENGTH)) {
+        address = custom_data_find(CUSTOM_DATA_TYPE_RX_GROUP_MORE, &length);
+    }
+    if ((address == 0) || (length != RX_GROUP_MORE_LENGTH) || !flash_read(address, &version, 1)) {
+        return 0;
+    }
+    if ((version == 0xFF) && make) { // made just now (or by a CPS before it wrote one)
+        version = RX_GROUP_MORE_VERSION;
+        if (!flash_write(address, &version, 1)) {
+            return 0;
+        }
+    }
+    if (version != RX_GROUP_MORE_VERSION) {
+        return 0;
+    }
+    return address + RX_GROUP_MORE_HEADER + (uint32_t)((number - 1) * RX_GROUP_MORE * 2);
+}
+
 bool codeplug_get_rx_group(int number, codeplug_rx_group_t *group)
 {
     memset(group, 0, sizeof(*group));
@@ -977,29 +1015,50 @@ bool codeplug_get_rx_group(int number, codeplug_rx_group_t *group)
         return false;
     }
     // The places after the last contact are 0
-    while ((group->contact_count < CODEPLUG_RX_GROUP_CONTACTS) && (group->contacts[group->contact_count] != 0)) {
+    while ((group->contact_count < CODEPLUG_RX_GROUP_STORED) && (group->contacts[group->contact_count] != 0)) {
         group->contact_count++;
     }
+    uint32_t more = (group->contact_count == CODEPLUG_RX_GROUP_STORED) ? rx_group_more(number, false) : 0;
+
+    if ((more != 0) && flash_read(more, (uint8_t *)&group->contacts[CODEPLUG_RX_GROUP_STORED], RX_GROUP_MORE * 2)) {
+        while ((group->contact_count < CODEPLUG_RX_GROUP_CONTACTS) && (group->contacts[group->contact_count] != 0) &&
+               (group->contacts[group->contact_count] <= CODEPLUG_CONTACTS_MAX)) {
+            group->contact_count++;
+        }
+    }
+    memset(&group->contacts[group->contact_count], 0,
+           (size_t)(CODEPLUG_RX_GROUP_CONTACTS - group->contact_count) * sizeof(group->contacts[0]));
     return true;
 }
 
 // The list's contacts as given (contact_count of them, the places after them 0) and its length byte (the contacts + 1,
-// as the CPS writes it): one batch, the two are in the same sector
+// as the CPS writes it): one batch, the two are in the same sector. Places 33 .. 64 into their block, made for a list
+// longer than 32 (else cleared, when there is one)
 bool codeplug_save_rx_group(int number, const codeplug_rx_group_t *group)
 {
-    static codeplug_rx_group_t stored; // 84 bytes: not on the stack (UI task only)
+    codeplug_rx_group_t *stored = &ui_group;
     int count = group->contact_count;
 
     if ((number < 1) || (number > CODEPLUG_RX_GROUPS_MAX) || (count < 0) || (count > CODEPLUG_RX_GROUP_CONTACTS)) {
         return false;
     }
-    stored = *group;
-    memset(&stored.contacts[count], 0, (size_t)(CODEPLUG_RX_GROUP_CONTACTS - count) * sizeof(stored.contacts[0]));
+    *stored = *group;
+    memset(&stored->contacts[count], 0, (size_t)(CODEPLUG_RX_GROUP_CONTACTS - count) * sizeof(stored->contacts[0]));
 
-    uint8_t length = (uint8_t)(count + 1);
+    uint32_t more = rx_group_more(number, count > CODEPLUG_RX_GROUP_STORED);
+
+    if ((count > CODEPLUG_RX_GROUP_STORED) && (more == 0)) {
+        return false; // no room for the block
+    }
+    if ((more != 0) &&
+        !flash_write(more, (const uint8_t *)&stored->contacts[CODEPLUG_RX_GROUP_STORED], RX_GROUP_MORE * 2)) {
+        return false;
+    }
+
+    uint8_t length = (uint8_t)(((count > CODEPLUG_RX_GROUP_STORED) ? CODEPLUG_RX_GROUP_STORED : count) + 1);
 
     flash_batch_start();
-    bool ok = flash_write(ADDR_RX_GROUP + ((number - 1) * RX_GROUP_SIZE), (const uint8_t *)&stored, RX_GROUP_SIZE) &&
+    bool ok = flash_write(ADDR_RX_GROUP + ((number - 1) * RX_GROUP_SIZE), (const uint8_t *)stored, RX_GROUP_SIZE) &&
               flash_write(ADDR_RX_GROUP_LENGTH + (number - 1), &length, 1);
 
     if (!flash_batch_end() || !ok) {
@@ -1007,4 +1066,63 @@ bool codeplug_save_rx_group(int number, const codeplug_rx_group_t *group)
     }
     rx_group_lengths[number - 1] = length;
     return true;
+}
+
+bool codeplug_rx_group_in_use(int number)
+{
+    return (number >= 1) && (number <= CODEPLUG_RX_GROUPS_MAX) && (rx_group_lengths[number - 1] != 0);
+}
+
+bool codeplug_rx_group_name(int number, char name[CODEPLUG_NAME_LENGTH])
+{
+    return codeplug_rx_group_in_use(number) &&
+           flash_read(ADDR_RX_GROUP + ((number - 1) * RX_GROUP_SIZE), (uint8_t *)name, CODEPLUG_NAME_LENGTH);
+}
+
+int codeplug_rx_group_contact(int number, int position)
+{
+    uint16_t index = 0;
+    uint32_t address;
+
+    if (!codeplug_rx_group_in_use(number) || (position < 0) || (position >= CODEPLUG_RX_GROUP_CONTACTS)) {
+        return 0;
+    }
+    if (position >= CODEPLUG_RX_GROUP_STORED) { // after a full record only
+        if ((codeplug_rx_group_contact(number, CODEPLUG_RX_GROUP_STORED - 1) == 0) ||
+            ((address = rx_group_more(number, false)) == 0)) {
+            return 0;
+        }
+        address += (uint32_t)((position - CODEPLUG_RX_GROUP_STORED) * 2);
+    } else {
+        address = ADDR_RX_GROUP + ((number - 1) * RX_GROUP_SIZE) + CODEPLUG_NAME_LENGTH + (uint32_t)(position * 2);
+    }
+    if (!flash_read(address, (uint8_t *)&index, sizeof(index)) || (index > CODEPLUG_CONTACTS_MAX)) {
+        return 0;
+    }
+    return index;
+}
+
+// From the length byte (the contacts + 1) up to 32, the places 33 .. 64 read after it
+int codeplug_rx_group_count(int number)
+{
+    uint16_t more[RX_GROUP_MORE];
+    int count;
+
+    if (!codeplug_rx_group_in_use(number)) {
+        return 0;
+    }
+    count = rx_group_lengths[number - 1] - 1;
+    if (count < CODEPLUG_RX_GROUP_STORED) {
+        return (count > 0) ? count : 0;
+    }
+    count = CODEPLUG_RX_GROUP_STORED;
+
+    uint32_t address = rx_group_more(number, false);
+
+    if ((address != 0) && flash_read(address, (uint8_t *)more, sizeof(more))) {
+        for (int i = 0; (i < RX_GROUP_MORE) && (more[i] != 0) && (more[i] <= CODEPLUG_CONTACTS_MAX); i++) {
+            count++;
+        }
+    }
+    return count;
 }

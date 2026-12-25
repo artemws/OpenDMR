@@ -39,7 +39,8 @@ void display_apply_brightness(void); // the brightness or the mode changed (the 
 void display_light_start(void);      // at power on, after the settings
 // A key change or the knob (input task); sk1_alone: SK1 just pressed with no other key (manual mode toggles)
 void display_light_key(bool sk1_alone);
-void display_light_tick(uint32_t elapsed_ms); // input task, each pass
+void display_light_tick(uint32_t elapsed_ms); // input task, each pass (not while asleep)
+void display_light_sleep(bool on);            // the auto sleep: dark; awake: lit as after a key
 
 // Auto uses the first light theme by day and the first dark one at night or without a clock. The UI task applies
 // the theme at start, when the choice or GPS fix changes and each minute.

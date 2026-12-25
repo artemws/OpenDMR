@@ -76,6 +76,7 @@ typedef struct {
     volatile bool has_requested;    // a channel given (radio_set_channel(), not NULL)
     volatile uint32_t channel_gen;  // counts the channels given: a request is refused once it changed
     volatile bool has_new_channel;  // a channel given, not applied yet
+    volatile bool asleep;           // radio_sleep(): the receiver off, the channel asked for kept for the wake
     bool setup_again;               // the receiver was moved elsewhere (radio_detect.c): the next channel set up in full
     volatile uint32_t tx_retune;    // radio_tx_retune(): the transmit frequency asked (10 Hz); 0: none
     volatile bool ptt_down;         // the PTT's level (radio_transmit())

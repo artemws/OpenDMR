@@ -372,7 +372,13 @@ played, there is no callsign filter).
   gateway's echo test) and a 20-character message.
 - **Via a repeater or hotspot**: a channel marked so (the CPS's "Via repeater / hotspot", or the **RPT** row of the
   channel details on the radio, LEFT / RIGHT) sends RPT1 = the repeater's callsign + module (`VA3BPF B`), RPT2 = its
-  callsign + G; otherwise simplex (DIRECT).
+  callsign + G; otherwise simplex (DIRECT). Which repeater: the one of the D-STAR settings, or one of the CPS's
+  **D-STAR repeaters** list chosen for the channel (several local repeaters, each its own callsign and module).
+- **YOUR on the radio**: # on a D-STAR channel or VFO lists `CQCQCQ`, the CPS's **D-STAR contacts** (a name and a
+  YOUR, e.g. `REF001CL` to link module C of REF001), then the reflector commands **Unlink** (`       U`), **Info**
+  (`       I`) and **Echo test** (`       E`). The one picked shows beside `All` and is sent from the next
+  transmission on (a short press of the PTT links or unlinks), until another is picked or the radio is switched off;
+  then the D-STAR settings' YOUR again.
 - Received by software demodulation (GMSK) and our own D-STAR vocoder, transmitted with our own D-STAR encoder; tested
   with an MMDVM hotspot (it receives our transmissions at 0.0 % BER).
 
@@ -463,6 +469,8 @@ As the channel's editing screen (see [3](#editing-hold-the-menu-key)); after the
   digits; a private contact's name when a contact has that number, the ID then under it), `MDC1200` under it, `EMERG`
   in the status bar for an emergency. The card stays while the carrier is heard and 5 s after (a PTT ID sent at the
   end of a transmission), and the ID goes into Last heard. It is decoded under a closed squelch as well.
+- FM, DTMF: the DTMF symbols of a transmission (an ANI, a code typed) show the same way, the symbols large (the last
+  20) and `DTMF` under it; when the carrier closes they go into Last heard. A new transmission starts them again.
 
 ---
 
@@ -507,6 +515,10 @@ While transmitting:
   confirmation tone) for good: a channel gets Zone Skip (All Skip in All Channels) in the codeplug, a VFO frequency
   is kept in the radio (up to 32). The scan goes on, and shows how many are locked out. **PTT** stops the scan and
   transmits; **any other key** stops it.
+- VFO scan, the menu key: the scan's settings. **Scan from** / **Scan to** (the limits): the knob or ◀ ▶ 1 MHz a
+  step (a side key held: the VFO's step); the menu key types the frequency on the keypad as on the VFO (MHz, the
+  digits not typed are zeros: `4334` = 433.400 MHz), the left key sets it, a limit past the other one is refused.
+  In this list the digits jump to the row of that number.
 - After a Stop mode scan stopped on a signal its card stays: **▲** / **▼** or the knob scan again that way; any other
   key takes the card away (the channel or VFO screen as usual).
 - **Lockout** on the channel's or VFO's editing screen (hold the menu key; Off / Temp / Permanent, with the
@@ -518,12 +530,16 @@ While transmitting:
   and the P25 talk groups locked out of trunk following (`P25 TG …`, Temp or Saved).
   The menu key on a row unlocks it, the last row unlocks them all.
 - Radio options: Scan delay (how long it stays), Scan dwell (the time on each channel / frequency), Scan mode (Hold /
-  Pause / Stop), Scan On Boot, Scan zones.
+  Pause / Stop), Scan On Boot, Scan zones, Priority channel.
 - **Scan zones**: the zones the scan of **All channels** covers. The row shows All, or how many are chosen; the menu
   key opens the codeplug's zones, the menu key on one switches it On / Off. With some chosen, a scan started in All
   channels visits only the channels of those zones (All Skip still skips); none chosen, it scans every channel as
   before. A scan in any other zone stays its own. The choice is by the zones' places in the codeplug: after moving or
   deleting zones in the CPS, check it again.
+- **Priority channel**: Off, or a channel (◀ ▶ or the knob step through the channels in use). A channel scan of a zone
+  that has it goes there every 2 s between two other channels, then on where it was going; a signal on it pauses the
+  scan as on any channel. It is not looked at while the scan stands on another channel's signal, nor when it is
+  skipped. It is a channel number: after moving channels in the CPS, check it again.
 - **Scan On Boot** on: at power on, once the channel or VFO screen the radio starts on shows (after the PIN or the
   boot screen), the radio tries to start its scan by itself, as **SK1 + ▲** would (without the error beep when
   there is nothing to scan). No boot scan with dual watch on, or when the radio starts on the FM radio. The setting takes effect
@@ -587,7 +603,8 @@ screen with one more path watched: the **selected path** is the home screen's ch
   now (on a channel: until another channel, the VFO or power off); a contact also brings its timeslot. Your own DMR ID is set in Settings (User DMR ID), not here.
 - In FM # is the DTMF entry: digits, * and # type the code, ◀ deletes, the menu key sends it. Its timing (digits
   a second, the delay before the first one...) is set in the CPS: Radio settings, DTMF; 5 digits a second when the
-  codeplug has none.
+  codeplug has none. DTMF goes out at a fixed level (both tones together 60 % of the channel's deviation, the two
+  tones equal); the Air tone level of FM Tx tones sets the start / end tones only.
 
 ### Contact list (SK2 + #)
 
@@ -605,7 +622,7 @@ SK2 + # on a main screen: choose one and press the menu key, it becomes the tran
 - **FM DTMF contacts**: DTMF numbers for FM.
 - **New contact**: name (letters on the digit keys), number, type, timeslot; the menu key saves it.
 - **TG lists**: the RX group lists of the codeplug. The menu key opens one: **Add contact** first (a group call
-  contact picked goes to the end of the list, up to 32), then its talk groups (the menu key on one removes it, after a
+  contact picked goes to the end of the list, up to 64), then its talk groups (the menu key on one removes it, after a
   question). Each change is saved at once. New lists and their names are made in the CPS.
 
 ---
@@ -876,7 +893,7 @@ then 2: the 12th row), slower the digit is a number of its own; else ▲ ▼.
 | Batt. Cal | Correction of the battery voltage shown (±0.5 V) |
 | Eco Level | How much the receiver saves power |
 | Safe Pwr-On | Kept for later: no effect in this firmware yet |
-| Auto Pwr-Off / APO with RF | Power off after this long without use: Off / 30 / 60 / 90 / 120 / 180 min, a melody one minute before; with the second on, a received signal counts as use |
+| Auto sleep / Sleep: RF is activity | Sleep after this long without use: Off / 30 / 60 / 90 / 120 / 180 min. Asleep, the screen, the receiver, the GPS and the FM radio are off (no calls heard, no APRS beacons); any key or the knob wakes the radio where it was, and that key does nothing else (the PTT doesn't transmit). With the knob on the power can't be cut, so the radio sleeps instead of switching off. Transmitting, scanning, the hotspot and the cable count as use; with the second on, a received signal does too |
 | Sat | Kept for later (Manual / Auto): no effect yet |
 | GPS | Off / On / NMEA (NMEA sentences out of the programming cable) |
 | Keep menu places | On: the menus open where they were left, also after power off (off: only until power off) |
@@ -891,7 +908,7 @@ then 2: the 12th row), slower the digit is a number of its own; else ▲ ▼.
 |---|---|
 | Band Limits | Off / On (amateur bands) / CPS (as set in the CPS) |
 | Filter time | After a DMR talk group is heard, only that one is heard for this long |
-| Scan delay, Scan dwell, Scan mode, Scan On Boot, Scan zones | See [7](#7-scanning) |
+| Scan delay, Scan dwell, Scan mode, Scan On Boot, Scan zones, Priority channel | See [7](#7-scanning) |
 | Boot screen | Boot screen and boot melody at power on (off by default: straight to the main screen) |
 | VHF / 220 / UHF Squelch | Default squelch of the channels of each band (50 % on a new radio; 0 % always open, 10 % opens on a very weak signal, 60 % and above hold strong signals only, 65 to 100 % are the same tightest level) |
 | PTT latch | One press of the PTT starts transmitting, another one stops; needs the channel's TOT |
@@ -1204,7 +1221,7 @@ firmware: see the README.
   see [13](#13-cps-hotspot-firmware-update)), else as its ID.
 - M17: simplex voice and text messages only (no other packet data, no encryption), always to ALL; the voice is duller than DMR / NXDN (Codec 2 3200).
 - YSF: DN / VW simplex voice only, always to ALL; no Wires-X, pictures or other data. GPS rides in DN / V-D1 calls only (VW has none); the transmit side has not been tested with a Yaesu radio.
-- D-STAR: voice and the message (no GPS / D-PRS, fast data); one repeater (the CPS's General page); YOUR set in the CPS only; tone frames are not played.
+- D-STAR: voice and the message (no GPS / D-PRS, fast data); tone frames are not played.
 - SSTV: one received picture and one to send are kept; no text or callsign is added to a picture; the receiver
   runs only on its page; FM only. Sending from a satellite has not been tried on the air.
 - Not fully tested on the air yet: the hotspot's CW ID, satellite passes, talkaround, distance sort.

@@ -47,6 +47,9 @@ void panel_init(void);
 void panel_fill(int x0, int y0, int x1, int y1, uint16_t colour); // straight to the panel, [x0, x1) x [y0, y1)
 void panel_bus_take(void);                                        // the bus is shared with the keypad
 void panel_bus_give(void);
+// The auto sleep (app/sleep.c): display off and sleep in (its RAM kept, still written), or sleep out and display on;
+// from a task (waits 120 ms after a sleep out)
+void panel_sleep(bool on);
 
 // Bus writes (the caller holds the bus)
 void panel_write_cmd(uint8_t cmd);

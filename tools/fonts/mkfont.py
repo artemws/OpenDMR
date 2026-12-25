@@ -33,6 +33,9 @@ HEADER = '''/*
 LATIN1_CHARS = ''.join(chr(c) for c in range(0x20, 0x100) if c < 0x7F or c >= 0xA0)
 # Latin Extended-A (0x100-0x17F): Turkish, Polish, Czech, Slovak, Romanian, Hungarian, Croatian, Latvian, Lithuanian...
 LATIN_EXT_A_CHARS = ''.join(chr(c) for c in range(0x100, 0x180))
+# Cyrillic (0x400-0x45F, and Ґ ґ 0x490-0x491): Russian, Ukrainian, Belarusian, Bulgarian, Serbian ... (#710); a second
+# glyph table (font_t more), the bitmaps in the firmware data with --ext-from
+CYRILLIC_CHARS = ''.join(chr(c) for c in list(range(0x400, 0x460)) + [0x490, 0x491])
 
 
 # font_glyph_t's fields (src/graphics/font.h, 8 bytes): a value outside its range would wrap silently in the C
@@ -61,6 +64,7 @@ def main():
     ap.add_argument('--chars', help='characters to include (default: printable ASCII)')
     ap.add_argument('--latin1', action='store_true', help='include Latin-1 Supplement (0xA0-0xFF, accented characters)')
     ap.add_argument('--latin-ext', action='store_true', help='Latin-1 and Latin Extended-A (0x100-0x17F) too')
+    ap.add_argument('--cyrillic', action='store_true', help='Cyrillic (0x400-0x45F, 0x490-0x491) as a second table')
     ap.add_argument('--out-file', help='output file name without .c extension (defaults to name stripped of font_ prefix)')
     ap.add_argument('--licence', default='OFL-RobotoCondensed.txt')
     ap.add_argument('--ext-from', type=lambda v: int(v, 0), help='first code whose bitmap goes to the firmware data')
@@ -84,35 +88,42 @@ def main():
     codes = [ord(c) for c in chars]
     first, last = codes[0], codes[-1]
 
-    glyphs = []
     bitmap = bytearray()
     ext = bytearray()  # --ext-from: in the firmware data
-    for code in range(first, last + 1):
-        ch = chr(code)
-        if code not in codes:
-            glyphs.append((0, 0, 0, 0, 0, GLYPH_NONE, False))  # not in the font
-            continue
-        advance = int(round(font.getlength(ch)))
-        x0, y0, x1, y1 = font.getbbox(ch, anchor='ls')
-        w, h = max(0, x1 - x0), max(0, y1 - y0)
-        if w == 0 or h == 0:
-            glyphs.append((0, 0, 0, 0, advance, len(bitmap), False))  # no ink
-            continue
-        im = Image.new('L', (w, h), 0)
-        ImageDraw.Draw(im).text((-x0, -y0), ch, font=font, fill=255, anchor='ls')
-        out_bitmap = ext if (args.ext_from is not None and code >= args.ext_from) else bitmap
-        offset = len(out_bitmap)
-        px = im.load()
-        for y in range(h):
-            row = [(px[x, y] + 8) // 17 for x in range(w)]  # 0..15
-            if w % 2:
-                row.append(0)
-            for x in range(0, len(row), 2):
-                out_bitmap.append((row[x] << 4) | row[x + 1])
-        glyphs.append((w, h, x0, ascent + y0, advance, offset, out_bitmap is ext))
 
-    for code, glyph in zip(range(first, last + 1), glyphs):
-        check_glyph(code, glyph[:6])
+    def render(range_first, range_last, wanted):
+        out_glyphs = []
+        for code in range(range_first, range_last + 1):
+            ch = chr(code)
+            if code not in wanted:
+                out_glyphs.append((0, 0, 0, 0, 0, GLYPH_NONE, False))  # not in the font
+                continue
+            advance = int(round(font.getlength(ch)))
+            x0, y0, x1, y1 = font.getbbox(ch, anchor='ls')
+            w, h = max(0, x1 - x0), max(0, y1 - y0)
+            if w == 0 or h == 0:
+                out_glyphs.append((0, 0, 0, 0, advance, len(bitmap), False))  # no ink
+                continue
+            im = Image.new('L', (w, h), 0)
+            ImageDraw.Draw(im).text((-x0, -y0), ch, font=font, fill=255, anchor='ls')
+            out_bitmap = ext if (args.ext_from is not None and code >= args.ext_from) else bitmap
+            offset = len(out_bitmap)
+            px = im.load()
+            for y in range(h):
+                row = [(px[x, y] + 8) // 17 for x in range(w)]  # 0..15
+                if w % 2:
+                    row.append(0)
+                for x in range(0, len(row), 2):
+                    out_bitmap.append((row[x] << 4) | row[x + 1])
+            out_glyphs.append((w, h, x0, ascent + y0, advance, offset, out_bitmap is ext))
+        for code, glyph in zip(range(range_first, range_last + 1), out_glyphs):
+            check_glyph(code, glyph[:6])
+        return out_glyphs
+
+    glyphs = render(first, last, set(codes))
+    more_codes = [ord(c) for c in CYRILLIC_CHARS] if args.cyrillic else []
+    more_first, more_last = (more_codes[0], more_codes[-1]) if more_codes else (0, -1)
+    more = render(more_first, more_last, set(more_codes)) if more_codes else []
 
     def array(name, section, data):
         out.append('static const uint8_t %s[] %s = {\n' % (name, section))
@@ -129,14 +140,22 @@ def main():
     array('bitmap', 'FLASH_CONST', bitmap)
     if ext:
         array('bitmap_ext', 'FWDATA_CONST', ext)  # in the data flash: read with fwdata_read(), never by the CPU
-    out.append('static const font_glyph_t glyphs[] FLASH_CONST = {\n')
-    for code, (w, h, xo, yo, adv, off, in_ext) in zip(range(first, last + 1), glyphs):
-        label = chr(code) if ((0x20 < code < 0x7F) or (0xA0 <= code <= 0x17F)) and chr(code) not in '\\\'' else 'U+%04X' % code
-        out.append('\t{ %d, %d, %d, %d, %d, %s }, // %s\n' % (w, h, xo, yo, adv, offset_text(off, in_ext), label))
-    out.append('};\n\n')
-    out.append('const font_t %s FLASH_CONST = { %d, %d, 0x%04X, %d, glyphs, bitmap, %s };\n'
+    def table(name, range_first, table_glyphs):
+        out.append('static const font_glyph_t %s[] FLASH_CONST = {\n' % name)
+        for code, (w, h, xo, yo, adv, off, in_ext) in zip(range(range_first, range_first + len(table_glyphs)),
+                                                           table_glyphs):
+            printable = (0x20 < code < 0x7F) or (0xA0 <= code <= 0x17F) or (0x400 <= code <= 0x491)
+            label = chr(code) if printable and chr(code) not in '\\\'' else 'U+%04X' % code
+            out.append('\t{ %d, %d, %d, %d, %d, %s }, // %s\n' % (w, h, xo, yo, adv, offset_text(off, in_ext), label))
+        out.append('};\n\n')
+
+    table('glyphs', first, glyphs)
+    if more:
+        table('glyphs_more', more_first, more)
+    out.append('const font_t %s FLASH_CONST = { %d, %d, 0x%04X, %d, glyphs, bitmap, %s, 0x%04X, %d, %s };\n'
                % (args.name, ascent + descent, ascent, first, last - first + 1,
-                  '(uint32_t)bitmap_ext' if ext else '0'))
+                  '(uint32_t)bitmap_ext' if ext else '0', more_first if more else 0, len(more),
+                  'glyphs_more' if more else '0'))
 
     os.makedirs(OUT_DIR, exist_ok=True)
     file_name = args.out_file or (args.name[5:] if args.name.startswith('font_') else args.name)
@@ -144,7 +163,7 @@ def main():
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(''.join(out))
     print('%s: %d glyphs, %d bytes of bitmap (+%d in the firmware data), line %d px'
-          % (path, len(codes), len(bitmap), len(ext), ascent + descent))
+          % (path, len(codes) + len(more_codes), len(bitmap), len(ext), ascent + descent))
 
 
 if __name__ == '__main__':

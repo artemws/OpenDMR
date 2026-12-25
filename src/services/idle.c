@@ -27,32 +27,31 @@
  */
 
 /*
- * OpenDMR, service: the auto power off and the auto lock (idle.h). From applicationMain.c and
- * batteryAndPowerManagement.c apoTick() of the main firmware.
+ * OpenDMR, service: the auto sleep and the auto lock (idle.h). From applicationMain.c and batteryAndPowerManagement.c
+ * apoTick() of the main firmware, whose auto power off became a sleep: with the knob on the power can't be cut.
  *
- * Auto power off (settings.apo, 30 minute units, 0 off): no key nor knob for that long switches the radio off; the
- * time starts again while transmitting or scanning, and while a signal is heard with "APO with RF" on. One minute before,
- * the APO melody. Auto lock (settings.autolock_timer, 30 second units, 0 off): no key nor knob for that long locks the
- * keypad and the PTT, on the home screens only (they take UI_DATA_AUTOLOCK; another screen on top ignores it).
- * The cable in use (the CPS, an update) counts as a key: no lock and no power off half way through a codeplug write.
+ * Auto sleep (settings.auto_sleep, 30 minute units, 0 off): no key nor knob for that long puts the radio to sleep
+ * (input.c: screen, receiver, GPS and FM broadcast off; any key wakes it where it was). The time starts again while
+ * transmitting or scanning, and while a signal is heard with "RF is activity" on. Auto lock (settings.autolock_timer,
+ * 30 second units, 0 off): no key nor knob for that long locks the keypad and the PTT, on the home screens only (they
+ * take UI_DATA_AUTOLOCK; another screen on top ignores it). The cable in use (the CPS, an update) counts as a key: no
+ * lock and no sleep half way through a codeplug write.
  */
 
 #include "settings.h"
 #include "systime.h"
 #include "radio.h"
-#include "sound.h"
 #include "ui.h"
 #include "cable_link.h"
 #include "idle.h"
 
-#define APO_UNIT_MS      (30UL * 60UL * 1000UL)
-#define APO_WARNING_MS   60000UL
+#define SLEEP_UNIT_MS    (30UL * 60UL * 1000UL)
 #define AUTOLOCK_UNIT_MS 30000UL
 #define CABLE_ACTIVE_MS  2000UL // a request this recent: the cable in use
 
 static volatile uint32_t activity_ms; // the last key or knob
-static uint32_t apo_from_ms;          // the auto power off counts from here
-static bool apo_warned = false;
+static uint32_t sleep_from_ms;        // the auto sleep counts from here
+static volatile bool sleep_asked;     // idle_sleep_now()
 static bool autolock_asked = false;
 
 void idle_activity(void)
@@ -61,11 +60,16 @@ void idle_activity(void)
     autolock_asked = false;
 }
 
+void idle_sleep_now(void)
+{
+    sleep_asked = true;
+}
+
 bool idle_check_1s(void)
 {
     uint32_t now = systime_get_ms();
 
-    if (cable_link_used_within(CABLE_ACTIVE_MS)) {
+    if (cable_link_used_within(CABLE_ACTIVE_MS) && !sleep_asked) {
         idle_activity();
     }
     if ((settings.autolock_timer != 0) && !autolock_asked &&
@@ -75,32 +79,20 @@ bool idle_check_1s(void)
         autolock_asked = ui_post(&ev); // once, until the next key
     }
 
-    if ((int32_t)(activity_ms - apo_from_ms) > 0) {
-        apo_from_ms = activity_ms;
+    if ((int32_t)(activity_ms - sleep_from_ms) > 0) {
+        sleep_from_ms = activity_ms;
     }
     if (radio_is_transmitting() || radio_is_scanning() ||
-        ((settings.bitfield_options & SETTINGS_BIT_APO_WITH_RF) && radio_audio_heard())) {
-        apo_from_ms = now;
+        ((settings.bitfield_options & SETTINGS_BIT_SLEEP_WITH_RF) && radio_audio_heard())) {
+        sleep_from_ms = now;
     }
-    if (settings.apo == 0) {
-        apo_from_ms = now;
-        apo_warned = false;
-        return false;
-    }
-
-    uint32_t idle = now - apo_from_ms;
-    uint32_t limit = settings.apo * APO_UNIT_MS;
-
-    if (idle >= limit) {
+    if (sleep_asked) {
+        sleep_asked = false;
         return true;
     }
-    if (idle >= (limit - APO_WARNING_MS)) {
-        if (!apo_warned) {
-            apo_warned = true;
-            sound_play(SOUND_APO_TRIGGERED);
-        }
-    } else {
-        apo_warned = false;
+    if (settings.auto_sleep == 0) {
+        sleep_from_ms = now;
+        return false;
     }
-    return false;
+    return (now - sleep_from_ms) >= (settings.auto_sleep * SLEEP_UNIT_MS);
 }

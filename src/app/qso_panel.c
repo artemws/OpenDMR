@@ -506,6 +506,15 @@ void qso_panel_draw_mdc(const mdc_rx_call_t *call, bool wide, const char *channe
                        channel_name, power, wide ? "25K" : "12.5K");
 }
 
+// The latest symbols: the first ones dropped till the rest fit the smaller callsign font
+void qso_panel_draw_dtmf(const char *symbols, bool wide, const char *channel_name, const char *power)
+{
+    while ((symbols[0] != '\0') && (font_text_width(&font_roboto32_bold, symbols) > (FB_WIDTH - WIDGET_SAFE - 8 - IN_X))) {
+        symbols++;
+    }
+    draw_callsign_call("FM", symbols, NULL, NULL, NULL, "DTMF", NULL, channel_name, power, wide ? "25K" : "12.5K");
+}
+
 void qso_panel_draw_tetra(const tetra_result_t *cell, const char *channel_name)
 {
     const tetra_cell *c = &cell->cell;

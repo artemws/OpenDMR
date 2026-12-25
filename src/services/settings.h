@@ -89,7 +89,7 @@ typedef struct {
     uint8_t battery_calibration;    // 0.01 V units, lower 4 bits
     uint8_t squelch_defaults[SETTINGS_SQUELCH_BANDS];
     uint8_t eco_level;
-    uint8_t apo; // 30 minute units
+    uint8_t auto_sleep; // 30 minute units (the stock auto power off's byte)
     uint8_t keypad_timer_long;
     uint8_t keypad_timer_repeat;
     uint8_t autolock_timer; // minutes
@@ -111,7 +111,7 @@ bool settings_valid(void); // the magic number is right
 #define SETTINGS_BIT_SCAN_ON_BOOT       (1UL << 7)
 #define SETTINGS_BIT_SATELLITE_AUTO     (1UL << 9) // BIT_SATELLITE_MANUAL_AUTO: set is auto
 #define SETTINGS_BIT_DMR_CRC_IGNORED    (1UL << 12)
-#define SETTINGS_BIT_APO_WITH_RF        (1UL << 13)
+#define SETTINGS_BIT_SLEEP_WITH_RF      (1UL << 13)
 #define SETTINGS_BIT_SAFE_POWER_ON      (1UL << 14)
 #define SETTINGS_BIT_AUTO_NIGHT         (1UL << 15)
 #define SETTINGS_BIT_SECONDARY_LANGUAGE (1UL << 19) // Chinese, without the language block (language.c)
