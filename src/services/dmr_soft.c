@@ -259,7 +259,6 @@ static void call_lc(int ts, const uint8_t lc[9], uint8_t cc)
     if (playing == ts) {
         dmr_lc_heard(lc, (uint8_t)ts, cc);
         dmrEpRxLc(lc); // EP: FID 0x10 + the privacy bit of the service options mark the played call encrypted
-        dmr_lc_heard(lc, (uint8_t)ts);
     }
 }
 
@@ -491,7 +490,6 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             dmr_soft_stats.headers++;
             p25_ev_log(42, (uint16_t)ts); // the delay log (p25_radio.c): a voice LC header received
             call_lc(ts, lc, cc);
-            call_lc(ts, lc);
         } else if ((dt == DMR_DT_PI_HEADER) && dmr_bptc196(b->bits, lc) &&
                    (((settingsUsbMode != USB_MODE_HOTSPOT) && settingsIsOptionBitSet(BIT_DMR_CRC_IGNORED)) ||
                     dmr_crc_ccitt_check(lc, 0x6969))) { // PI: CRC-CCITT over 10 octets, mask 0x6969 (PI_CRC_MASK)
