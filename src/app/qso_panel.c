@@ -189,17 +189,25 @@ static void split_callsign(const char *text, char *callsign, size_t callsign_siz
     }
 }
 
-// The caller's place from the database (ours: tools/ids/id_db.py), the country from a DMR ID when it is not in it;
-// key: dmr_ids_key()
-static void look_up(uint32_t key)
+// The caller's place from the database (ours: tools/ids/id_db.py), the country from a DMR ID's first digits when it is
+// not in it (digits; not for P25: a system's unit ID says nothing of a country, #610) and there is no database or the
+// ID is in it without a place (an ID of no database's: none, #647); key: dmr_ids_key()
+static void look_up(uint32_t key, bool digits)
 {
-    if (key != info_id) {
+    static bool info_digits;
+
+    if ((key != info_id) || (digits != info_digits)) {
         info_id = key;
+        info_digits = digits;
         info_found = dmr_ids_info(key, &info);
+        country[0] = '\0';
         if (info_found && info.country[0]) {
             snprintf(country, sizeof(country), "%s", info.country);
-        } else {
-            (void)dmr_ids_country(key, country, sizeof(country));
+        } else if (digits && ((dmr_ids_count() == 0) || dmr_ids_lookup(key, country, sizeof(country)))) {
+            // a database there without this ID: not registered, its first digits say nothing (#647)
+            if (!dmr_ids_country(key, country, sizeof(country))) {
+                country[0] = '\0'; // the lookup's text in it
+            }
         }
     }
 }
@@ -303,7 +311,7 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
               THEME_COLOUR_TEXT);
 
     if (lookup) {
-        look_up(key);
+        look_up(key, !(mode && (strcmp(mode, "P25") == 0)));
     }
     details[DETAIL_NAME] = rest;
     place[0] = '\0';
@@ -312,7 +320,7 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
                  info.state);
     }
     details[DETAIL_PLACE] = place;
-    details[DETAIL_COUNTRY] = lookup ? country : ""; // the country from a DMR ID's digits
+    details[DETAIL_COUNTRY] = lookup ? country : ""; // the database's, or from a DMR ID's digits
 
     // The caller's position (ETSI GPS Info LC), when the call carries it: on the country's line, on the right (its
     // icon, the distance and direction, or the coordinates), the country before it
@@ -354,11 +362,11 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
     bars_draw_mode(&bottom);
 }
 
-void qso_panel_draw(const dmr_call_t *call, const char *channel_name, uint8_t colour_code, const char *power)
+void qso_panel_draw(const dmr_call_t *call, const char *channel_name, const char *power)
 {
     char ts_cc[16];
 
-    snprintf(ts_cc, sizeof(ts_cc), "TS%d  CC%u", call->timeslot + 1, (unsigned)colour_code);
+    snprintf(ts_cc, sizeof(ts_cc), "TS%d  CC%u", call->timeslot + 1, (unsigned)call->cc);
     draw(call, "DMR", NULL, ts_cc, channel_name, power, NULL, true);
 }
 
@@ -498,6 +506,50 @@ void qso_panel_draw_mdc(const mdc_rx_call_t *call, bool wide, const char *channe
                        channel_name, power, wide ? "25K" : "12.5K");
 }
 
+void qso_panel_draw_tetra(const tetra_result_t *cell, const char *channel_name)
+{
+    const tetra_cell *c = &cell->cell;
+    const tetra_call_t *call = &cell->call;
+    char network[16];
+    char cc[12];
+    char la[16];
+    char place[40];
+
+    snprintf(network, sizeof(network), "%u-%u", (unsigned)c->mcc, (unsigned)c->mnc);
+    snprintf(cc, sizeof(cc), "CC %u", (unsigned)c->colour_code);
+    snprintf(la, sizeof(la), "LA %u", (unsigned)c->location_area);
+    // the country of the MCC: a DMR ID's first three digits are its country's MCC
+    if (!dmr_ids_country((uint32_t)c->mcc * 10000u, place, sizeof(place))) {
+        snprintf(place, sizeof(place), "MCC %u", (unsigned)c->mcc);
+    }
+    if (call->active) {
+        // a call: who talks (its SSI, "" not known), to whom (a group's GSSI or an individual's ISSI), its timeslot;
+        // ENC: encrypted, never played; MUTE: the voice off (tetra_radio_set_voice())
+        char talker[12] = "";
+        char to[16] = "";
+        char ts[8] = "";
+        const char *status = call->encrypted || cell->aie ? "ENC" : (cell->playing ? NULL : "MUTE");
+
+        if (call->talker) {
+            snprintf(talker, sizeof(talker), "%lu", (unsigned long)call->talker);
+        }
+        if (call->called) {
+            snprintf(to, sizeof(to), "%lu", (unsigned long)call->called);
+        }
+        for (int tn = 0; tn < 4; tn++) {
+            if (call->tn_mask & (1u << tn)) {
+                snprintf(ts, sizeof(ts), "TS %d", tn + 1);
+                break;
+            }
+        }
+        draw_callsign_call("TETRA", talker, to[0] ? to : NULL, status, ts[0] ? ts : cc, place, network,
+                           channel_name, text(TEXT_RX_ONLY), "25K");
+        return;
+    }
+    draw_callsign_call("TETRA", network, c->sysinfo_valid ? la : NULL, NULL, cc, place, NULL, channel_name,
+                       text(TEXT_RX_ONLY), "25K"); // receive only, as the VFO's bottom bar says
+}
+
 void qso_panel_draw_nxdn(const nxdn_call_t *call, const char *channel_name, const char *power)
 {
     dmr_call_t shown = {.source = call->src, .tg_or_pc = nxdn_call_tg_or_pc(call)};
@@ -532,7 +584,7 @@ static int talk_group(uint32_t tg_or_pc, char *out, size_t size)
     return snprintf(out, size, "%s %lu", private_call ? "PC" : "TG", (unsigned long)(tg_or_pc & 0xFFFFFF));
 }
 
-bool qso_panel_summary(uint8_t mode, uint8_t colour_code, qso_summary_t *out)
+bool qso_panel_summary(uint8_t mode, qso_summary_t *out)
 {
     dmr_call_t dmr;
     p25_call_t p25;
@@ -546,7 +598,7 @@ bool qso_panel_summary(uint8_t mode, uint8_t colour_code, qso_summary_t *out)
     if ((mode == CODEPLUG_MODE_DMR) && frame_dmr_call(&dmr)) {
         id_summary(dmr.source, out);
         n = talk_group(dmr.tg_or_pc, out->line, sizeof(out->line));
-        snprintf(out->line + n, sizeof(out->line) - (size_t)n, "   TS%u   CC%u", dmr.timeslot + 1U, colour_code);
+        snprintf(out->line + n, sizeof(out->line) - (size_t)n, "   TS%u   CC%u", dmr.timeslot + 1U, (unsigned)dmr.cc);
         return true;
     }
     if ((mode == CODEPLUG_MODE_P25) && frame_p25_call(&p25) && p25.src_known) {

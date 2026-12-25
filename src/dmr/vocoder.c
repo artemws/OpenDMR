@@ -27,8 +27,8 @@
  */
 
 // Our own AMBE+2 vocoder (vocoder/c/ambe, built from there by the Makefile): its code, hot tables and variables run
-// from the RAM at 0x44400 (ckcpu.ld .vocoder_overlay), copied from the flash at the HR_C7000 task's first codec call
-// (vocoder_sync()). The stock codec is not supported.
+// from the RAM at 0x44400 (ckcpu.ld .vocoder_overlay), read from the firmware data (services/fwdata.h) at the HR_C7000
+// task's first codec call (vocoder_sync()). The stock codec is not supported.
 #include <string.h>
 
 #include "FreeRTOS.h"
@@ -40,16 +40,26 @@
 #include "rx_capture.h"
 #include "systime.h"
 #include "p25_radio.h"
+#include "fwdata.h"
 
 extern uint8_t __vocoder_ram_start[], __vocoder_load_end[], __vocoder_ram_end[], __vocoder_flash_start[];
 extern uint8_t __p25_ram_start[], __p25_load_end[], __p25_ram_end[], __p25_flash_start[];
 extern uint8_t __p25_codec_bss_end[];
 extern uint8_t __m17_ram_start[], __m17_load_end[], __m17_ram_end[], __m17_flash_start[];
 
-// An overlay into its RAM: the code and tables from the flash, the variables cleared (ckcpu.ld: not in the image)
+#define RTS 0x783C // CK803 "rts"
+
+// An overlay into its RAM: the code and tables from the firmware data in the data flash (flash: its raw address), the
+// variables cleared (ckcpu.ld: not in the image). Without the firmware data (fwdata.h) the RAM is filled with "rts":
+// a call into the codec returns at once instead of running garbage (no voice; radio_tx.c refuses the digital modes'
+// transmit)
 static void overlay_load(uint8_t *ram, uint8_t *load_end, uint8_t *ram_end, const uint8_t *flash)
 {
-    memcpy(ram, flash, (size_t)(load_end - ram));
+    if (!fwdata_read((uint32_t)flash, ram, (uint32_t)(load_end - ram))) {
+        for (uint16_t *p = (uint16_t *)ram; p < (uint16_t *)load_end; p++) {
+            *p = RTS;
+        }
+    }
     memset(load_end, 0, (size_t)(ram_end - load_end));
 }
 
@@ -133,6 +143,12 @@ void overlay_use(int which)
         vocoder_load();
     } else if (which == OVERLAY_APRS) {
         overlay = OVERLAY_APRS; // nothing to load: the RAM is the APRS receiver's (its state set up by itself)
+    } else if (which == OVERLAY_IDENT) {
+        overlay = OVERLAY_IDENT; // the same: the mode identification receiver's
+    } else if (which == OVERLAY_SSTV_TX) {
+        overlay = OVERLAY_SSTV_TX; // the same: the SSTV sender's
+    } else if (which == OVERLAY_TETRA) {
+        overlay = OVERLAY_TETRA; // the same: the TETRA receiver's
     } else if (which == OVERLAY_YSF_VW) {
         overlay_load(__p25_ram_start, __p25_load_end, __p25_codec_bss_end, __p25_flash_start);
         overlay = OVERLAY_YSF_VW;

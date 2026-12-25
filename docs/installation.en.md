@@ -34,6 +34,7 @@ that folder). It holds:
 |---|---|
 | `opendmr.bin` | The firmware |
 | `opendmr_BFUV32.bin` | The same firmware with the header of the stock update mode (special cases only, as in [7](#7-going-back-to-the-stock-firmware)) |
+| `opendmr_data.bin` | The firmware data: the vocoders and the accented letters, at 0x200000 of the data flash, written with `opendmr.bin` |
 | `tools/backup/dm32_dump.py`, `tools/backup/dumper/dumper.bin` | Backup / write tool (through the chip's bootloader) |
 | `tools/fonts/ttf/RobotoCondensed-VF.ttf` | The font that tool uses for the text on the radio's screen |
 | `tools/debug/fw_update.py`, `tools/debug/updater/updater.bin` | Updates (while the radio runs OpenDMR) |
@@ -131,6 +132,15 @@ py -u tools\backup\dm32_dump.py COM6 program opendmr.bin --write --start 0xC000
 (The bootloader, below `0xC000`, is never touched.) It should end with `... sectors written, all ... the same as the
 file`. Switch the radio off.
 
+Then the firmware data, the same way (radio off, run, switch on within 30 s):
+
+```powershell
+py -u tools\backup\dm32_dump.py COM6 data opendmr_data.bin --write --start 0x200000
+```
+
+Without the firmware data the radio still starts, but the digital modes have no voice and do not transmit (the screen
+shows NO VOICE DATA).
+
 ---
 
 ## 4. First start
@@ -203,8 +213,8 @@ With OpenDMR running, a new version needs no power cycle and no timing: radio on
 py tools\debug\fw_update.py opendmr.bin --port COM6
 ```
 
-Only the changed sectors are written (about 35 s for all of them), the screen shows the progress, the radio restarts
-at the end. Settings and codeplug stay.
+Only the changed sectors are written (about 65 s for all of them), the screen shows the progress, the radio restarts
+at the end. Settings and codeplug stay. `opendmr_data.bin` (the firmware data) from the same folder is written too.
 
 The cable speed is chosen by itself (the fastest that worked on this port last time). With a cable that isn't
 reliable, give one, e.g. `--baud 250000`; `--baud 115200` is the slowest and safest. `id_db.py write` and
@@ -234,8 +244,12 @@ backup (stock firmware, codeplug, voice, calibration).
 To put back only the stock firmware and leave the data flash: hold **PTT + SK1** while switching on (the stock update
 mode), then write the stock firmware with the stock CPS's Firmware loader.
 
-What OpenDMR wrote into the data flash (Chinese font, codeplug, settings) stays there, and data the stock firmware
-uses may have been overwritten: for a full restore, write the data flash backup back.
+What OpenDMR wrote into the data flash (Chinese font, codeplug, settings, the firmware data from 0x200000) stays
+there, and part of the data the stock firmware uses has been overwritten (the firmware data took the stock fonts and
+voice prompts' place): for a full restore, write the data flash backup back.
+
+The other way round, `opendmr_BFUV32.bin` written in the update mode updates the program only, not the firmware data:
+the digital modes then have no voice and do not transmit until `fw_update.py` (section 6) writes it again.
 
 ---
 

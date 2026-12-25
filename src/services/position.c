@@ -166,6 +166,31 @@ void position_format_short(char *out, size_t size, int32_t latitude_e5, int32_t 
     format_position(out, size, latitude_e5, longitude_e5, false);
 }
 
+// One coordinate in degrees, minutes and seconds, rounded to the nearest second
+static size_t format_dms(char *out, size_t size, int32_t value_e5, char positive, char negative)
+{
+    uint32_t magnitude = (uint32_t)((value_e5 < 0) ? -value_e5 : value_e5);
+    uint32_t seconds = ((magnitude * 36UL) + 500UL) / 1000UL;
+
+    return (size_t)snprintf(out, size, "%lu\xC2\xB0%02lu'%02lu\"%c", (unsigned long)(seconds / 3600UL),
+                            (unsigned long)((seconds / 60UL) % 60UL), (unsigned long)(seconds % 60UL),
+                            ((value_e5 < 0) ? negative : positive));
+}
+
+// The radio's own position in degrees, minutes and seconds: "34°36'13\"S 58°22'54\"W"
+void position_format_dms(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5)
+{
+    if (size == 0) {
+        return;
+    }
+    size_t written = format_dms(out, size, latitude_e5, 'N', 'S');
+
+    if ((written + 1) < size) {
+        out[written] = ' ';
+        format_dms(out + written + 1, size - written - 1, longitude_e5, 'E', 'W');
+    }
+}
+
 // buildLocationAndMaidenheadStrings(): fields of 20 x 10 degrees, squares of 2 x 1, subsquares of 5 x 2.5 minutes.
 // The poles and the antimeridian (90 N, 180 E) are kept in the last field.
 void position_locator(char *out, int32_t latitude_e5, int32_t longitude_e5)

@@ -94,6 +94,7 @@ typedef enum {
 #define UI_DATA_SMS        0x0100 // sms.c: a message came, or one sent got its result
 #define UI_DATA_CLI_SET   0x0400 // cli_ui.c: a "set" command waits for the home screen (cli_apply_set())
 #define UI_DATA_DUAL_WATCH 0x0200 // dual_watch.c: back after the scan that paused it (the home screens show it)
+#define UI_DATA_POSITION   0x0800 // gps.c: the own position moved a second of arc (Display options -> My position)
 
 // What a key event comes from, besides a key (0)
 #define UI_KEY_FROM_VOX 0x0001 // radio.c: the VOX's PTT press and release
@@ -184,10 +185,15 @@ bool ui_notify(text_id_t line1, text_id_t line2, ui_notice_kind_t kind, uint32_t
 bool ui_notify_text(text_id_t line1, const char *line2, ui_notice_kind_t kind, uint32_t ms);
 // A banner above the bottom bar over whatever screen is on top, for news that needs no answer (an APRS station
 // heard): title bold, right (short) on its right in blue, line under them (widgets.h card_banner_draw()). It closes by
-// itself after ms, or at the user's next key or knob step, which still goes to the screen as if it were not there. A
-// new one replaces it; a notice shows over it. From any task; each text copied, UI_BANNER_TEXT_MAX octets of it.
+// itself after ms, or at the user's next key or knob step, which still goes to the screen as if it were not there
+// (but the menu key with a banner action: see below). A new one replaces it; a notice shows over it. From any task;
+// each text copied, UI_BANNER_TEXT_MAX octets of it. open: the banner action asked at once (automatic), the banner
+// shown only when it declines.
 #define UI_BANNER_TEXT_MAX 47
-bool ui_notify_banner(const char *title, const char *right, const char *line, uint32_t ms);
+bool ui_notify_banner(const char *title, const char *right, const char *line, uint32_t ms, bool open);
+// The menu key on a banner (a menu mark on it says so): it closes it and calls action(title, false); ui_notify_banner()
+// with open calls action(title, true) first. On the UI task; true: done (an automatic one may decline). NULL: none
+void ui_set_banner_action(bool (*action)(const char *title, bool automatic));
 // notice.c, by the UI task; line2_text: the text of line2 when not NULL (line2 then ignored)
 void ui_notice_draw(text_id_t line1, text_id_t line2, const char *line2_text, ui_notice_kind_t kind);
 // The left key on a notice of that kind: it closes it and does action (the UI task; NULL: none, as any key); while it

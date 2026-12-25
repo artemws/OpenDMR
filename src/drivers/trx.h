@@ -66,6 +66,8 @@ void trx_set_frequency(uint32_t frequency, bool wide);
 // tuned): the receiver moved without going idle, the noise and signal readings go on (trx_set_frequency() starts them
 // over: the noise at its top for 15 to 20 ms)
 void trx_tune(uint32_t frequency);
+// Transmitting FM, to a frequency a little apart (the same band): the carrier drops some 0.35 ms (a satellite's uplink)
+void trx_tune_tx(uint32_t frequency);
 void trx_receive(bool wide);  // receive on (radioSetRx(), radioSetIF())
 void trx_idle(void);          // neither receive nor transmit (the audio muted)
 // Transmit (radioSetTx()), the frequency set before: the transmit settings, then (after the baseband) transmit on
@@ -89,6 +91,7 @@ void trx_tx_tail_end(void);                   // after the transmission
 void trx_tx_fsk(const uint8_t *data, uint32_t length, bool wide); // FFSK 1200 / 1800 Hz (MDC1200), waits till sent
 void trx_tx_baseband(bool on); // modulated by the baseband (DC coupled, SSB) instead of the mic; off: as before
 void trx_ssb_baseband(void);     // with the DMR settings: the SSB demodulator's audio to the baseband (ssb_radio.c)
+void trx_wide_baseband(bool on); // with the DMR settings: the widest filters to the baseband (TETRA, #669); off: as before
 // The RF gain fixed: the AGC at index 3, its gains (LNA short 9:8, LNA 7:5, mixer 4:3, PGA 2:0) these
 void trx_rf_gain(uint16_t gains);
 void trx_af_out(bool on);     // the receive audio out (the squelch)
@@ -99,6 +102,15 @@ void trx_read_signal(uint8_t *signal, uint8_t *noise);
 void trx_set_rx_tone(uint16_t tone); // CODEPLUG_CSS_NONE: off
 void trx_set_tx_tone(uint16_t tone);
 bool trx_rx_tone_detected(uint16_t tone);
+
+// Frequency detection (#685): a transmitter nearby, wherever the receiver is tuned (the FD68xx: 0.2 - 0.3 s a reading;
+// nothing there: a frequency of the noise, so a reading counts only when the next ones agree); then, tuned to it, its
+// CTCSS tone or DCS code. Receiving on an analog channel
+bool trx_has_freq_count(void);
+void trx_freq_count(bool on);                  // a reading started (on), or none
+bool trx_freq_count_read(uint32_t *frequency); // the reading done (10 Hz); false: still counting
+void trx_css_scan(bool on);       // the tone squelch off, the CTCSS / DCS scan on; off: no tone (set the channel's again)
+uint16_t trx_css_scan_read(void); // a DCS code (tones.h TONES_DCS ...), CTCSS in 0.1 Hz (not rounded), CODEPLUG_CSS_NONE
 // The FFSK 1200 / 1800 Hz receiver (MDC1200): after the 4 sync bytes (either polarity), length bytes in the sync's
 // polarity as given; off as well before transmitting (trx_tx_fsk() leaves it off). Poll: true with a packet in data
 void trx_fsk_rx(const uint8_t sync[4], uint8_t length, bool on);

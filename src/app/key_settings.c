@@ -194,8 +194,10 @@ static void draw(void)
     snprintf(position, sizeof(position), "%d/%d", (int)selected, ROWS - 1);
     bars_draw_title(text(TEXT_KEY_SETTINGS), position);
 
-    for (int row = 0; row < LIST_VIEW_ROWS; row++) {
-        int at = list_row_index(row, selected - 1, ROWS - 1);
+    int32_t rows = list_view_rows_shown();
+
+    for (int row = 0; row < rows; row++) {
+        int at = list_row_index_n(row, selected - 1, ROWS - 1, rows);
         char value[32];
 
         if (at < 0) {
@@ -218,7 +220,7 @@ static void draw(void)
             }
             data.dimmed = (keymap_binding(action).key >= UI_KEY_COUNT);
         }
-        list_view_draw_row(row, &data);
+        list_view_draw_row_shown(row, &data);
     }
 
     if (state.lost != KEYMAP_NONE) {

@@ -1,4 +1,4 @@
-// src/services/dmr_demod.c + dmr_l2.c on raw 16-bit 8 kHz discriminator recordings (PC test), scored as
+// src/services/dmr_demod.c + dmr_l2.c on raw 16-bit 19.2 kHz discriminator recordings (PC test), scored as
 // dmr_soft/py/dmr_eval.py does: the voice superframes (a voice sync, then the 5 bursts of the same slot after it; taken
 // when all of B - F have a good EMB: a signal there), their AMBE frames by position in the burst: bad (C0 + C1 corrections > 3), with no errors, and (--tone) right after the
 // FEC against the transmitter's test frame (vocoder_tx_test).

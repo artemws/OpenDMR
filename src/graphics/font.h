@@ -35,8 +35,11 @@
 // Anti-aliased, proportional fonts (docs/ui-design.md, 4.2), made by tools/fonts/mkfont.py: 4 bits of coverage per pixel,
 // each glyph cropped to its ink, rows packed 2 pixels per byte (left pixel in the high nibble).
 #define FONT_GLYPH_NONE 0xFFFFFFU
+// An offset with this bit: in the font's ext bitmap, in the firmware data in the data flash (services/fwdata.h): the
+// accented letters, kept out of the full program flash
+#define FONT_GLYPH_EXT  0x800000U
 
-// 8 bytes a glyph: the advance and a 24-bit offset share a word, so a bitmap must stay under 16 MB
+// 8 bytes a glyph: the advance and a 24-bit offset share a word, so a bitmap must stay under 8 MB
 typedef struct {
     uint8_t width; // ink box
     uint8_t height;
@@ -54,6 +57,7 @@ typedef struct {
     uint16_t count;
     const font_glyph_t *glyphs;
     const uint8_t *bitmap;
+    uint32_t ext; // raw data flash address of the FONT_GLYPH_EXT bitmaps (FWDATA_CONST), 0: none
 } font_t;
 
 typedef enum {

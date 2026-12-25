@@ -39,6 +39,9 @@
 #define SPACE_STEP 11
 #define BIT_STEP 644245094u     // 2^32 * 1200 / 8000
 #define PULL 77                 // a tone change moves the bit clock 77 / 256 (0.3) of its error
+#define RATE_SHIFT 8            // and, in the flags before a frame, its rate 1 / 256 of the error: a sender a few % off
+#define RATE_SHIFT_DATA 12      // in the frame 1 / 4096, the rate set (noise moved it too much at a weak signal)
+#define STEP_MAX (BIT_STEP / 16) // +-6 %
 #define MIN_BYTES 17            // two addresses, control, PID, FCS
 #define SAME_FRAME 4000         // the same FCS within 0.5 s: another slicer's copy
 
@@ -104,6 +107,7 @@ static void hdlc_bit(aprs_demod *d, aprs_slicer *s, bool bit)
             s->ones = 7;
             s->in_frame = false;
             s->bits = 0;
+            s->step = 0;
             return;
         }
     } else {
@@ -134,12 +138,19 @@ static void hdlc_bit(aprs_demod *d, aprs_slicer *s, bool bit)
 static void slicer_sample(aprs_demod *d, aprs_slicer *s, bool sign)
 {
     if (sign != s->sign) { // a tone change: pull the clock's phase towards 0
-        s->phase -= (uint32_t)(((int64_t)(int32_t)s->phase * PULL) >> 8);
+        int32_t error = (int32_t)s->phase;
+
+        s->phase -= (uint32_t)(((int64_t)error * PULL) >> 8);
+        if (s->in_frame) { // the rate learnt after a flag only, not from the noise between frames (reset at an abort)
+            s->step -= error >> ((s->bits < 8) ? RATE_SHIFT : RATE_SHIFT_DATA);
+            s->step = (s->step > (int32_t)STEP_MAX) ? (int32_t)STEP_MAX
+                    : ((s->step < -(int32_t)STEP_MAX) ? -(int32_t)STEP_MAX : s->step);
+        }
         s->sign = sign;
     }
     uint32_t before = s->phase;
 
-    s->phase += BIT_STEP;
+    s->phase += BIT_STEP + (uint32_t)s->step;
     if ((before < 0x80000000u) && (s->phase >= 0x80000000u)) { // the bit's middle
         hdlc_bit(d, s, sign == s->tone); // NRZI: the tone kept is a 1
         s->tone = sign;

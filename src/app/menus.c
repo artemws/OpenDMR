@@ -43,9 +43,11 @@
 #include "contacts.h"
 #include "channel_details.h"
 #include "rssi_screen.h"
+#include "detect_screen.h"
 #include "fm_radio.h"
 #include "gps_screen.h"
 #include "satellite_screen.h"
+#include "sstv_screen.h"
 #include "calibration.h"
 #include "freq_cal_screen.h"
 #include "lock_screen.h"
@@ -107,6 +109,29 @@ static const ui_number_t brightness_off = {
     .small_below = BACKLIGHT_STEP,
     .unit = "%",
     .changed = brightness_changed,
+};
+
+// The menus' font size (extra_options_font_size()): Normal or Large. The lists change size at once
+// (list_view.c list_view_rows_shown(): fewer, taller rows), for reading the menus from farther away
+static void font_size_format(char *buffer, size_t size)
+{
+    static const text_id_t names[] = {TEXT_FONT_SIZE_NORMAL, TEXT_FONT_SIZE_LARGE};
+
+    snprintf(buffer, size, "%s", text(names[extra_options_font_size()]));
+}
+
+static void font_size_change(int direction, uint8_t modifiers)
+{
+    int value = CLAMP((int)extra_options_font_size() + direction, EXTRA_OPTION_FONT_SIZE_NORMAL,
+                      EXTRA_OPTION_FONT_SIZE_LARGE);
+
+    (void)modifiers;
+    extra_options_set_font_size((uint8_t)value);
+}
+
+static const ui_custom_t font_size = {
+    .format = font_size_format,
+    .change = font_size_change,
 };
 
 static const text_id_t backlight_modes[SETTINGS_BACKLIGHT_MODES] = {TEXT_AUTO, TEXT_SQUELCH, TEXT_MANUAL, TEXT_BUTTONS};
@@ -288,6 +313,41 @@ static const ui_custom_t recent_callers = {
     .is_bool = true,
 };
 
+static void show_distance_format(char *buffer, size_t size)
+{
+    snprintf(buffer, size, "%s", text(extra_option(EXTRA_OPTION_SHOW_CHANNEL_DIST) ? TEXT_ON : TEXT_OFF));
+}
+
+static void show_distance_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    extra_option_set(EXTRA_OPTION_SHOW_CHANNEL_DIST, direction > 0);
+}
+
+static const ui_custom_t show_distance = {
+    .format = show_distance_format,
+    .change = show_distance_change,
+    .is_bool = true,
+};
+
+// The radio's own GPS position (degrees, minutes, seconds) on the home screens and while transmitting
+static void own_position_format(char *buffer, size_t size)
+{
+    snprintf(buffer, size, "%s", text(extra_option(EXTRA_OPTION_OWN_POSITION) ? TEXT_ON : TEXT_OFF));
+}
+
+static void own_position_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    extra_option_set(EXTRA_OPTION_OWN_POSITION, direction > 0);
+}
+
+static const ui_custom_t own_position = {
+    .format = own_position_format,
+    .change = own_position_change,
+    .is_bool = true,
+};
+
 // Channels with only their name (and zone, talk group...), without the RX / TX frequencies: Off, in Dual Watch only
 // (the single channel screen has room for them, #252), or All (the channel screen too). The VFO keeps its own
 // frequency: there is nothing to tune without it.
@@ -358,8 +418,11 @@ static const ui_item_t display_options_items[] = {
     {TEXT_CALLER_PLACE, ICONS_COUNT, UI_ITEM_CUSTOM, &caller_place, NULL},
     {TEXT_P25_ID_LOOKUP, ICONS_COUNT, UI_ITEM_CUSTOM, &p25_lookup, NULL},
     {TEXT_SHOW_RECENT_CALLERS, ICONS_COUNT, UI_ITEM_CUSTOM, &recent_callers, NULL},
+    {TEXT_SHOW_DISTANCE, ICONS_COUNT, UI_ITEM_CUSTOM, &show_distance, NULL},
+    {TEXT_OWN_POSITION, ICONS_COUNT, UI_ITEM_CUSTOM, &own_position, NULL},
     {TEXT_HIDE_FREQUENCY, ICONS_COUNT, UI_ITEM_CUSTOM, &hide_frequency, NULL},
     {TEXT_STYLE, ICONS_COUNT, UI_ITEM_CUSTOM, &style, NULL},
+    {TEXT_FONT_SIZE, ICONS_COUNT, UI_ITEM_CUSTOM, &font_size, NULL},
     {TEXT_THEME, ICONS_COUNT, UI_ITEM_CUSTOM, &theme_item, NULL},
 };
 
@@ -406,7 +469,6 @@ static const ui_item_t options_items[] = {
     {TEXT_LANGUAGE_MENU, ICONS_LANGUAGE, UI_ITEM_CUSTOM, &language, NULL}, // "Language" in every language
     {TEXT_CALIBRATION, ICONS_WRENCH, UI_ITEM_SCREEN, &calibration_screen, NULL},
     {TEXT_FREQ_CAL, ICONS_WRENCH, UI_ITEM_SCREEN, &freq_cal_screen, (void *)1},
-    {TEXT_APRS_OPTIONS, ICONS_LOCATION, UI_ITEM_LIST, &aprs_options, NULL},
 };
 
 static const ui_list_t options = {
@@ -434,19 +496,42 @@ static bool main_menu_keys(const ui_event_t *ev)
     return false;
 }
 
-static const ui_item_t main_menu_items[] = {
-    {TEXT_ZONE, ICONS_ZONE, UI_ITEM_SCREEN, &pick_list_screen, (void *)&zone_list},
-    {TEXT_CONTACTS, ICONS_TALKGROUP, UI_ITEM_LIST, &contacts_menu, NULL},
-    {TEXT_RSSI, ICONS_SIGNAL, UI_ITEM_SCREEN, &rssi_screen, NULL},
-    {TEXT_FM_RADIO, ICONS_FM_RADIO, UI_ITEM_SCREEN, &fm_radio_screen, NULL},
-    {TEXT_FIRMWARE_INFO, ICONS_INFO, UI_ITEM_SCREEN, &firmware_info_screen, NULL},
-    {TEXT_SMS, ICONS_MAIL, UI_ITEM_CUSTOM, &sms_menu_entry, NULL},
-    {TEXT_OPTIONS, ICONS_SETTINGS, UI_ITEM_LIST, &options, NULL},
-    {TEXT_LAST_HEARD, ICONS_HISTORY, UI_ITEM_SCREEN, &last_heard_screen, NULL},
-    {TEXT_RADIO_INFO, ICONS_RADIO_INFO, UI_ITEM_SCREEN, &radio_info_screen, NULL},
-    {TEXT_SATELLITE, ICONS_SATELLITE, UI_ITEM_SCREEN, &satellite_screen, NULL},
-    {TEXT_GPS, ICONS_LOCATION, UI_ITEM_SCREEN, &gps_screen, NULL},
-    {TEXT_SCAN_LOCKOUTS, ICONS_SCAN, UI_ITEM_SCREEN, &pick_list_screen, (void *)&lockouts_list},
+// The main menu, the ones used most first (a page: 7 rows); the quick keys find them by these names
+enum {
+    MAIN_ZONE,
+    MAIN_CONTACTS,
+    MAIN_LAST_HEARD,
+    MAIN_SMS,
+    MAIN_OPTIONS,
+    MAIN_RSSI,
+    MAIN_FREQ_DETECT,
+    MAIN_FM_RADIO,
+    MAIN_GPS,
+    MAIN_APRS,
+    MAIN_SATELLITE,
+    MAIN_SSTV,
+    MAIN_RADIO_INFO,
+    MAIN_FIRMWARE_INFO,
+    MAIN_SCAN_LOCKOUTS,
+    MAIN_ITEMS
+};
+
+static const ui_item_t main_menu_items[MAIN_ITEMS] = {
+    [MAIN_ZONE] = {TEXT_ZONE, ICONS_ZONE, UI_ITEM_SCREEN, &pick_list_screen, (void *)&zone_list},
+    [MAIN_CONTACTS] = {TEXT_CONTACTS, ICONS_TALKGROUP, UI_ITEM_LIST, &contacts_menu, NULL},
+    [MAIN_LAST_HEARD] = {TEXT_LAST_HEARD, ICONS_HISTORY, UI_ITEM_SCREEN, &last_heard_screen, NULL},
+    [MAIN_SMS] = {TEXT_SMS, ICONS_MAIL, UI_ITEM_CUSTOM, &sms_menu_entry, NULL},
+    [MAIN_OPTIONS] = {TEXT_OPTIONS, ICONS_SETTINGS, UI_ITEM_LIST, &options, NULL},
+    [MAIN_RSSI] = {TEXT_RSSI, ICONS_SIGNAL, UI_ITEM_SCREEN, &rssi_screen, NULL},
+    [MAIN_FREQ_DETECT] = {TEXT_FREQ_DETECT, ICONS_SCAN, UI_ITEM_SCREEN, &detect_screen, (void *)1},
+    [MAIN_FM_RADIO] = {TEXT_FM_RADIO, ICONS_FM_RADIO, UI_ITEM_SCREEN, &fm_radio_screen, NULL},
+    [MAIN_GPS] = {TEXT_GPS, ICONS_LOCATION, UI_ITEM_SCREEN, &gps_screen, NULL},
+    [MAIN_APRS] = {TEXT_APRS, ICONS_APRS, UI_ITEM_LIST, &aprs_menu, NULL},
+    [MAIN_SATELLITE] = {TEXT_SATELLITE, ICONS_SATELLITE, UI_ITEM_SCREEN, &satellite_screen, NULL},
+    [MAIN_SSTV] = {TEXT_SSTV, ICONS_IMAGE, UI_ITEM_SCREEN, &sstv_screen, NULL},
+    [MAIN_RADIO_INFO] = {TEXT_RADIO_INFO, ICONS_RADIO_INFO, UI_ITEM_SCREEN, &radio_info_screen, NULL},
+    [MAIN_FIRMWARE_INFO] = {TEXT_FIRMWARE_INFO, ICONS_INFO, UI_ITEM_SCREEN, &firmware_info_screen, NULL},
+    [MAIN_SCAN_LOCKOUTS] = {TEXT_SCAN_LOCKOUTS, ICONS_SCAN, UI_ITEM_SCREEN, &pick_list_screen, (void *)&lockouts_list},
 };
 
 const ui_list_t main_menu = {
@@ -465,11 +550,23 @@ static const struct {
     uint8_t menu;
     const ui_item_t *item;
 } quick_menus[] = {
-    {1, &main_menu_items[1]},  {2, &main_menu_items[0]},  {3, &main_menu_items[8]},  {4, &main_menu_items[2]},
-    {5, &main_menu_items[7]},  {6, &main_menu_items[6]},  {7, &options_items[0]},    {8, &options_items[1]},
-    {9, &options_items[2]},    {10, &options_items[3]},   {11, &main_menu_items[9]}, {12, &main_menu_items[10]},
-    {19, &options_items[6]},   {23, &channel_details_item}, {24, &main_menu_items[4]},
-    {25, &options_items[8]},   {26, &main_menu_items[3]}, // 20, the theme: not here (the design's colours)
+    {1, &main_menu_items[MAIN_CONTACTS]},
+    {2, &main_menu_items[MAIN_ZONE]},
+    {3, &main_menu_items[MAIN_RADIO_INFO]},
+    {4, &main_menu_items[MAIN_RSSI]},
+    {5, &main_menu_items[MAIN_LAST_HEARD]},
+    {6, &main_menu_items[MAIN_OPTIONS]},
+    {7, &options_items[0]},
+    {8, &options_items[1]},
+    {9, &options_items[2]},
+    {10, &options_items[3]},
+    {11, &main_menu_items[MAIN_SATELLITE]},
+    {12, &main_menu_items[MAIN_GPS]},
+    {19, &options_items[6]},
+    {23, &channel_details_item},
+    {24, &main_menu_items[MAIN_FIRMWARE_INFO]},
+    {25, &aprs_menu_items[APRS_MENU_OPTIONS]}, // "APRS options", in the APRS menu since #684
+    {26, &main_menu_items[MAIN_FM_RADIO]}, // 20, the theme: not here (the design's colours)
 };
 
 const ui_item_t *menus_quick_item(int menu)

@@ -53,7 +53,8 @@ endif
 # (github.com/va3bpf/opendmr-languages cloned beside this repository) or DEBUG_LANG=path/xx.json.
 # make check-configs builds the usual configurations (CONFIGS) and prints the RAM each leaves.
 LANGUAGES ?= ../../opendmr-languages/languages
-PYTHON    ?= python3
+# python3, else python (Windows: python3 may be only the Store's stub)
+PYTHON    ?= $(shell python3 -c "print('python3')" 2>/dev/null || echo python)
 comma := ,
 DEBUG_GROUPS := mic p25 modem vocoder dmr
 DEBUG_CFLAGS_mic     := -DOPENDMR_DEBUG_MIC
@@ -102,7 +103,7 @@ S_SRCS  := $(foreach d,$(SRCDIRS),$(wildcard $(d)/*.S))
 OBJS    := $(addprefix $(BUILD)/,$(C_SRCS:.c=.o) $(S_SRCS:.S=.o))            $(patsubst $(VOCODER)/%.c,$(BUILD)/vocoder/%.o,$(wildcard $(VOCODER)/*.c)) \
            $(patsubst $(P25CORE)/%.c,$(BUILD)/p25/%.o,$(P25_SRCS))
 
-all: $(TARGET)_BFUV32.bin $(TARGET).elf.asm check-cpu
+all: $(TARGET)_BFUV32.bin $(TARGET)_data.bin $(TARGET).elf.asm check-cpu
 	$(SIZE) $(TARGET).elf
 
 # The image must be CK803S code, and the check looks at the ELF because -mcpu alone is not enough: a toolchain without
@@ -137,9 +138,18 @@ $(BUILD)/services/timezone_data.o: services/timezone-data/tzdb.bin
 $(TARGET).elf: $(OBJS) ckcpu.ld
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 
+# The firmware data (services/fwdata.h): the sections in the data flash, not in the program flash
+FWDATA_SECTIONS := .fwdata_header .vocoder_overlay .p25_overlay .m17_overlay .fwdata_glyphs
+
 # Nothing to flash is made before the check passes
 $(TARGET).bin: $(TARGET).elf check-cpu
-	$(OBJCOPY) -O binary $< $@
+	$(OBJCOPY) -O binary $(addprefix -R ,$(FWDATA_SECTIONS)) $< $@
+
+# The firmware data, to raw 0x200000 of the data flash, with its CRC put in the header
+$(TARGET)_data.bin: $(TARGET).elf check-cpu ../tools/image/fwdata_seal.py
+	$(OBJCOPY) -O binary $(addprefix -j ,$(FWDATA_SECTIONS)) $< $@.tmp
+	$(PYTHON) ../tools/image/fwdata_seal.py $@.tmp $@
+	rm -f $@.tmp
 
 # 256-byte header as the OpenDM32 releases: "BFUV32-V2", 0xFF padding, "END" at 0xFD (the loader skips it)
 $(TARGET)_BFUV32.bin: $(TARGET).bin
@@ -174,6 +184,14 @@ $(BUILD)/%.o: %.S
 # version for the radio info the CPS reads, so it is built every time too (the flag changes with git, which make does
 # not see)
 GITVERSION := $(shell git rev-parse --short HEAD 2>/dev/null)
+# The number that pairs the program with its firmware data (services/fwdata.c): a new one each build, as the overlays'
+# code calls into the program at the addresses of this link
+FWDATA_BUILD := $(shell $(PYTHON) -c "import os; print(os.urandom(4).hex())")
+ifeq ($(FWDATA_BUILD),)
+$(error no FWDATA_BUILD: $(PYTHON) did not run, give PYTHON=)
+endif
+$(BUILD)/services/fwdata.o: CFLAGS += -DFWDATA_BUILD=0x$(FWDATA_BUILD)u
+$(BUILD)/services/fwdata.o: FORCE
 $(BUILD)/app/firmware_info.o $(BUILD)/app/cli.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: CFLAGS += $(if $(GITVERSION),-DGITVERSION=$(GITVERSION))
 $(BUILD)/app/firmware_info.o $(BUILD)/app/cli.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: FORCE
 

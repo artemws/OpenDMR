@@ -26,28 +26,33 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// D-STAR GMSK demodulation from the FM discriminator at 8 kHz (the HR_C7000's recording, as the other software
-// receivers): the bits on the air out one by one for dstar_core.c, which finds the frames itself. No OS, no
-// hardware, all integer; also built on the PC (dstar/c). Model: dstar/py/gmsk8k.py (the same bits).
+// D-STAR GMSK demodulation from the FM discriminator at 19.2 kHz (the HR_C7000's recording, p25_phy.c AFREC_19K2, as
+// the other software receivers): the bits on the air out one by one for dstar_core.c, which finds the frames itself.
+// No OS, no hardware, all integer; also built on the PC (dstar/c). First worked out at 8 kHz: dstar/py/gmsk8k.py.
 #ifndef DSTAR_DEMOD_H
 #define DSTAR_DEMOD_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "fsk4.h" // fsk4_fir
+
 #define DSTAR_DEMOD_LOST (-1) // the callback's bit: no sync for a while (the receiver hunts again)
 
 typedef void (*dstar_demod_cb)(void *ctx, int bit);
 
-// 8 kHz -> 24 kHz (x3 interpolation): 5 samples a bit (4800 bit/s). Sample n's bit (above the running mean) goes
-// into register n % 5; a sync (the bit sync's end + the frame sync, or the data sync) within 2 bits on one of them
-// gives the bits' centre: of the 5 samples from the first match, the middle of those matching. Hunting: the sync's
-// 24 bits out, then one bit every 5 samples; each later sync moves the decisions to its centre.
+// A low-pass (3 kHz), then 4 samples a bit (4800 bit/s). Sample n's bit (above the running mean) goes into
+// register n % 4; a sync (the bit sync's end + the frame sync, or the data sync) within 2 bits on one of them gives
+// the bits' centre: of the 4 samples from the first match, the middle of those matching. Hunting: the sync's 24 bits
+// out, then one bit every 4 samples; each later sync moves the decisions to its centre.
+#define DSTAR_SPB     4  // samples a bit
+#define DSTAR_LP_TAPS 21
 typedef struct {
-    int16_t x[8];       // the last input samples (x[0] the newest)
-    int32_t dc;         // the 24 kHz signal's running mean, Q11
-    uint32_t reg[5];    // the 5 phases' last 24 bits, the newest lowest
-    uint32_t n;         // 24 kHz samples so far
+    int16_t hist[2 * DSTAR_LP_TAPS];
+    fsk4_fir lp;
+    int32_t dc;         // the filtered signal's running mean, Q11
+    uint32_t reg[DSTAR_SPB]; // the phases' last 24 bits, the newest lowest
+    uint32_t n;         // samples so far
     bool locked;
     uint32_t next;      // locked: the sample of the next decision
     uint32_t last;      // the last decision's sample

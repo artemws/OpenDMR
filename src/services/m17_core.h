@@ -91,6 +91,10 @@ m17_rx_event_t m17_rx_dibit(m17_rx *r, uint8_t dibit);
 m17_rx_event_t m17_rx_symbol(m17_rx *r, int8_t z);
 // the receiver hunting again (the stream given up)
 void m17_rx_reset(m17_rx *r);
+// a stream frame's LICH (its 184 soft symbols after the sync): its 4 Golay words decode (the demodulator's check)
+bool m17_lich_check(const int8_t payload[184]);
+// an LSF frame's payload (the 184 soft symbols after its sync): its CRC good
+bool m17_lsf_check(const int8_t payload[184]);
 
 // A 6 byte address as text (callsign, "ALL" for the broadcast, "#..." other special ones), out 10 bytes
 void m17_address(const uint8_t addr[6], char out[10]);

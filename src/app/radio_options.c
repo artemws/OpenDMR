@@ -45,6 +45,8 @@
 #include "sms_screen.h"
 #include "extra_options.h"
 #include "ssb_tx.h"
+#include "scan_zones.h"
+#include "codeplug_text.h"
 
 #define BAND_LIMITS_MODES     3 // off, on (the legacy bands), from the CPS
 #define CAPTURE_TIMEOUT_MIN   2 // s
@@ -351,6 +353,69 @@ static const ui_custom_t p25_hang = {
     .change = p25_hang_change,
 };
 
+// Scan zones (#586): the zones the "all channels" scan covers, each switched on or off in a list (scan_zones.c);
+// "All" when none is chosen
+static int scan_zone_count(void)
+{
+    return codeplug_zone_count() - 1; // not "all channels" (the last one)
+}
+
+static codeplug_zone_t scan_zone; // 176 bytes: not on the UI task's stack
+
+static void scan_zone_name(int index, char *buffer, size_t size)
+{
+    if (codeplug_get_zone(index, &scan_zone)) {
+        codeplug_text_name(scan_zone.name, CODEPLUG_NAME_LENGTH, buffer, size);
+    } else {
+        snprintf(buffer, size, "--");
+    }
+}
+
+static void scan_zone_value(int index, char *buffer, size_t size)
+{
+    bool on = codeplug_get_zone(index, &scan_zone) && scan_zones_has(scan_zone.index);
+
+    snprintf(buffer, size, "%s", text(on ? TEXT_ON : TEXT_OFF));
+}
+
+static void scan_zone_pick(int index)
+{
+    if (codeplug_get_zone(index, &scan_zone)) {
+        scan_zones_set(scan_zone.index, !scan_zones_has(scan_zone.index));
+        ui_redraw();
+    }
+}
+
+static const ui_pick_list_t scan_zones_list = {
+    .title = TEXT_SCAN_ZONES,
+    .icon = ICONS_ZONE,
+    .count = scan_zone_count,
+    .name = scan_zone_name,
+    .value = scan_zone_value,
+    .pick = scan_zone_pick,
+};
+
+static void scan_zones_format(char *buffer, size_t size)
+{
+    int n = scan_zones_count();
+
+    if (n == 0) {
+        snprintf(buffer, size, "%s", text(TEXT_ALL));
+    } else {
+        snprintf(buffer, size, "%d", n);
+    }
+}
+
+static void scan_zones_select(void)
+{
+    ui_push(&pick_list_screen, (void *)&scan_zones_list);
+}
+
+static const ui_custom_t scan_zones_item = {
+    .format = scan_zones_format,
+    .select = scan_zones_select,
+};
+
 static const ui_item_t radio_options_items[] = {
     {TEXT_BAND_LIMITS, ICONS_COUNT, UI_ITEM_CUSTOM, &band_limits, NULL},
     {TEXT_DMR_FILTER_TIMEOUT, ICONS_COUNT, UI_ITEM_NUMBER, &capture_timeout, NULL},
@@ -358,6 +423,7 @@ static const ui_item_t radio_options_items[] = {
     {TEXT_SCAN_DWELL_TIME, ICONS_COUNT, UI_ITEM_CUSTOM, &scan_dwell, NULL},
     {TEXT_SCAN_MODE, ICONS_COUNT, UI_ITEM_CHOICE, &options_scan_mode, NULL},
     {TEXT_SCAN_ON_BOOT, ICONS_COUNT, UI_ITEM_BIT, &scan_on_boot, NULL},
+    {TEXT_SCAN_ZONES, ICONS_COUNT, UI_ITEM_CUSTOM, &scan_zones_item, NULL},
     {TEXT_BOOT_SCREEN, ICONS_COUNT, UI_ITEM_BIT, &boot_screen, NULL},
     {TEXT_SQUELCH_VHF, ICONS_COUNT, UI_ITEM_CUSTOM, &squelch_vhf, NULL},
     {TEXT_SQUELCH_220, ICONS_COUNT, UI_ITEM_CUSTOM, &squelch_220, NULL},

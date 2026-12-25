@@ -76,6 +76,7 @@ typedef struct {
     uint32_t source;   // the caller's DMR ID
     uint32_t tg_or_pc; // the talk group, or LAST_HEARD_PC_FLAG << 24 | the called ID (last_heard.h)
     uint8_t timeslot;  // 0: TS1, 1: TS2
+    uint8_t cc;        // the colour code the call came on (with the CC filter off: any)
     bool has_location; // a GPS Info LC was heard from this caller (position.h)
     int32_t latitude_e5;  // 1/100000 degree, + north
     int32_t longitude_e5; // 1/100000 degree, + east
@@ -89,7 +90,7 @@ bool dmr_tg_filter(uint32_t tg_or_pc, uint32_t source);
 void dmr_engine_resume(void); // its receive state from scratch, before it transmits
 void dmr_engine_transmit(bool on);
 bool dmr_engine_transmitting(void);
-void dmr_lc_heard(const uint8_t lc[9], uint8_t timeslot); // a Full LC heard (9 bytes) on timeslot 0 / 1
+void dmr_lc_heard(const uint8_t lc[9], uint8_t timeslot, uint8_t cc); // a Full LC heard (9 bytes) on timeslot 0 / 1
 void dmr_call_over(void);                                 // the call heard ended
 // A position from a data packet (dmr_soft.c: an LRRP report) from source to destination (a talk group when group),
 // on timeslot 0 / 1: to Last heard if the receive filters take it, as a text message

@@ -124,7 +124,7 @@ def main():
                                    if f not in ("decode_us_max", "busy_us_max", "gain_sum")))
     streams = after["streams"] - before["streams"]
     if streams:
-        print("receiver: the demodulator's gain %.1f a symbol level (the hotspot's M17 at COM22: ~1100)"
+        print("receiver: the demodulator's gain %.1f a symbol level (m17_demod_fast.c units)"
               % ((after["gain_sum"] - before["gain_sum"]) / 256 / streams))
     tap_path = OUT / "tx_check.dibits"
     tap_path.write_bytes(tap)

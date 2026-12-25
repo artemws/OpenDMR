@@ -119,7 +119,7 @@ static bool strong_enough(void)
 
 static bool found(const scan_t *scan, scan_kind_t kind, uint32_t now)
 {
-    if (!strong_enough()) {
+    if (scan->threshold && !strong_enough()) {
         return false;
     }
     switch (kind) {
@@ -310,14 +310,6 @@ scan_key_t scan_key(scan_t *scan, const ui_event_t *ev)
     }
     if ((ev->key == UI_KEY_SK1) || (ev->key == UI_KEY_SK2)) {
         return SCAN_KEY_NONE;
-    }
-    // LEFT / RIGHT on the scan's page: the threshold (all their events: not a key that stops the scan)
-    if ((scan->active || scan->stopped) && ((ev->key == UI_KEY_LEFT) || (ev->key == UI_KEY_RIGHT)) &&
-        (ev->modifiers == 0)) {
-        if ((ev->type == UI_EVENT_KEY_PRESS) || (ev->type == UI_EVENT_KEY_REPEAT)) {
-            scan_threshold_step((ev->key == UI_KEY_RIGHT) ? 1 : -1);
-        }
-        return SCAN_KEY_USED;
     }
     if (!scan->active) {
         if (scan->stopped && (ev->type == UI_EVENT_KEY_PRESS)) {

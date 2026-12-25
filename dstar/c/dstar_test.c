@@ -3,7 +3,7 @@
  *
  *   dstar_test rx in.raw [out.raw] [bits.txt]
  *
- * in.raw: the radio's discriminator recording (8 kHz, int16). Prints the headers, the frames (each superframe's
+ * in.raw: the radio's discriminator recording (19.2 kHz, int16). Prints the headers, the frames (each superframe's
  * first), the slow data message and the counters; out.raw: the voice decoded (8 kHz PCM); bits.txt: the demodulated
  * bits, one a line (to compare with dstar/py/gmsk8k.py).
  */

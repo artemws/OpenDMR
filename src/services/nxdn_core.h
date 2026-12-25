@@ -26,7 +26,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// NXDN48 and NXDN96 receive from FM discriminator audio (8 kHz), our own implementation of the public NXDN TS 1-A
+// NXDN48 and NXDN96 receive from FM discriminator audio (19.2 kHz), our own implementation of the public NXDN TS 1-A
 // (nxdn/README.md): no OS, no hardware; also built on the PC (nxdn/c) against the radio's recordings. NXDN96 (4800
 // symbols/s, 12.5 kHz) has the same frames as NXDN48 (2400, 6.25 kHz), sent in 40 ms instead of 80.
 #ifndef NXDN_CORE_H
@@ -41,10 +41,11 @@ extern volatile int nxdn_rx_opt;   // the receiver's options (nxdn_core.c): NXDN
 extern volatile int nxdn_rx_opt96; // ... NXDN96
 extern int nxdn_rx_lp_hz;
 
-#define NXDN_FS          8000
+#define NXDN_FS          19200
 #define NXDN_FRAME_SYMS  192
-#define NXDN_RING        2048 // filtered samples kept (256 ms; a frame is 640)
-#define NXDN_LP_TAPS     31
+#define NXDN_RING        4096 // filtered samples kept (213 ms; a frame is 1536, NXDN96 768)
+#define NXDN_LP_TAPS     65   // the low-pass (NXDN48); NXDN96's root raised cosine in the same history: at least
+                              // FSK4_RRC_TAPS
 #define NXDN_CANDIDATES  3
 
 // LICH (TS 1-A 4.5.1.1): the RF channel type (bits 6-5), the functional channel (4-3), the option (2-1), the direction
@@ -71,13 +72,13 @@ typedef struct {
 
 typedef void (*nxdn_frame_cb)(void *ctx, const nxdn_frame_t *frame);
 
-// All integer (the CPU has no FPU: a float multiply ~1.6 us): samples as int32, times in samples Q12
+// All integer (the CPU has no FPU: a float multiply ~1.6 us): samples 16 bits, times in samples Q12
 typedef struct {
     // the input chain
     int32_t x_prev;              // for the inverse of the de-emphasis
-    int32_t hist[NXDN_LP_TAPS];  // the low-pass's input
+    int16_t hist[2 * NXDN_LP_TAPS]; // the low-pass's input
     fsk4_fir lp;                 // the low-pass (fsk4.h)
-    int32_t buf[NXDN_RING];      // filtered samples (within +-65535)
+    int16_t buf[NXDN_RING];      // filtered samples
     fsk4_ring ring;
     // the frame timing (samples Q12)
     int state;                   // 0 hunting, 2 deciding between the candidates, 1 locked
@@ -87,7 +88,7 @@ typedef struct {
     int ncand;                   // the best peaks over the threshold, apart (state 2: told by decoding)
     int32_t cand_t[NXDN_CANDIDATES], cand_c[NXDN_CANDIDATES]; // their times, correlations (Q12, signed)
     int32_t t0;                  // locked: the next frame's FSW start
-    int32_t sps;                 // per symbol nominal: 10 / 3 samples (NXDN48), 5 / 3 (NXDN96), Q12
+    int32_t sps;                 // per symbol nominal: 8 samples (NXDN48), 4 (NXDN96), Q12
     bool nxdn96;
     int32_t period;              // per symbol (sps nominal)
     int misses;                  // locked: frames in a row without their FSW
@@ -99,13 +100,13 @@ typedef struct {
     int8_t last_lich;            // last valid LICH received (-1: none)
     uint8_t coasted;             // consecutive coasted frames (up to 2)
     // settings and stats
-    int32_t deemph_q4;           // the de-emphasis time constant undone, samples Q4 (600 us at 8 kHz: 4.8 -> 77)
+    int32_t deemph_q4;           // the de-emphasis time constant undone, samples Q4 (600 us at 19.2 kHz: 11.5 -> 184)
     uint32_t frames, lost_sync, hunts, false_locks;
 } nxdn_rx;
 
 // nxdn96: 4800 symbols/s (the input through the root raised cosine at 4800, fsk4.h), else NXDN48's 2400
 void nxdn_rx_init(nxdn_rx *r, nxdn_frame_cb cb, void *ctx, bool nxdn96);
-// 8 kHz discriminator samples in; every frame found goes to the callback (from within this call)
+// 19.2 kHz discriminator samples in; every frame found goes to the callback (from within this call)
 void nxdn_rx_samples(nxdn_rx *r, const int16_t *x, int count);
 #ifdef NXDN_DEBUG
 // PC tests (nxdn/c): each frame decoded, with its 182 symbols after the FSW (Q8 levels, descrambled)

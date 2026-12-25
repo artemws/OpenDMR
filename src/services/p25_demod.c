@@ -27,15 +27,15 @@
  */
 
 /*
- * OpenDMR, service: P25 Phase 1 C4FM demodulation (p25_demod.h), as worked out on the radio's recordings (p25_soft/py
- * demod.py: our transmitter's test frames, 0 symbols wrong of 6912 with a strong signal).
+ * OpenDMR, service: P25 Phase 1 C4FM demodulation (p25_demod.h) from the FM discriminator at 19.2 kHz, as worked out
+ * first at 8 kHz on the radio's recordings (p25_soft/py demod.py: our transmitter's test frames, 0 symbols wrong of
+ * 6912 with a strong signal).
  *
  * - the samples through DMR's receive filter (fsk4_rrc_4800, root raised cosine 0.2) into fsk4.c's ring; a symbol every
- *   5/3 samples, read by cubic interpolation. (The standard's integrate and dump is worse here: the recording is
- *   low-passed already.)
- * - hunting: every third of a sample, the frame sync's 24 symbols (0x5575F5FF77FF, both polarities) first by their signs
- *   at the nearest samples, then a least squares fit of gain and DC; the best of those close together, refined to a
- *   sixth of a sample, starts the time line at its first symbol.
+ *   4 samples, read by cubic interpolation.
+ * - hunting: every half sample (an eighth of a symbol), the frame sync's 24 symbols (0x5575F5FF77FF, both
+ *   polarities) first by their signs at their samples (fsk4_sign_window()), then a least squares fit of gain and DC; the best of those
+ *   close together, refined to an eighth of a sample, starts the time line at its first symbol.
  * - locked: each symbol from the time line, scaled by the gain and DC, through the levels' running means (DMR's
  *   relevel, symbol by symbol: the thresholds evenly spaced between the outer two) and the 3-tap equaliser (one symbol
  *   late, its middle tap the mode's), decided, out: on weak recordings 1037 symbols wrong of 35000 to 436
@@ -43,9 +43,8 @@
  *   on YSF through the 12.5 kHz filter they ran away: a squeezed -3 (after a +3) taken as a -1 pulled the -1 mean out,
  *   the -3/-1 threshold with it, more -3s taken as -1s; 45 of 55 room command slices wrong in a call, an
  *   ideal demodulator none on the same recording (2026-11-29). The last 24 dibits out the sync (2 wrong at most): it
- *   fitted again within a sample of where it is (the timing, gain and DC from it; a sync still when the fit is not
- *   good enough, the time line kept). No sync for
- *   LOST_SYMS: lost. The hunt goes on while locked once no sync came for HUNT_SYMS (another transmitter, its timing).
+ *   fitted again within 0.6 of a symbol of where it is (the timing, gain and DC from it; a sync still when the fit
+ *   is not good enough, the time line kept). No sync for LOST_SYMS: lost. The hunt goes on while locked once no sync came for HUNT_SYMS (another transmitter, its timing).
  */
 
 #include <string.h>
@@ -54,9 +53,11 @@
 
 #define Q          FSK4_Q
 #define ONE        FSK4_ONE
-#define HUNT_STEP  1365              // a third of a sample, Q12
-#define FINE_STEP  683               // a sixth
-#define TRACK      6                 // a sync refined within +-TRACK sixths of a sample
+#define HUNT_STEP  (ONE / 2)         // hunting: a start every half sample (the signs: the sample at or before it)
+#define REFINE     (ONE / 8)         // ... the best refined in eighths of a sample (+-2 of them)
+#define APART      (5 * ONE)         // hunting: candidates further apart than this are different syncs
+#define FINE_STEP  1638              // a tenth of a symbol (0.4 sample), Q12
+#define TRACK      6                 // a sync refined within +-TRACK tenths of a symbol
 #define G_MIN      (80 << 8)         // gain at least (Q8 a level)
 #define HUNT_ERR   154               // the fit's mean squared error under 0.6 level^2 (Q8) hunting ...
 #define TRACK_ERR  200               // ... 0.78 where the dibits say a sync is
@@ -82,13 +83,10 @@ static void make_pattern(p25_demod *d)
     for (int k = 0; k < n; k++) {
         d->pattern[k] = level_of((unsigned)(d->sync->word >> (2 * (n - 1 - k))));
     }
-    for (int ph = 0; ph < 3; ph++) {
-        for (int k = 0; k < n; k++) {
-            uint64_t bit = 1ULL << ((ph + 5 * k + 1) / 3);
-            d->sign_mask[ph] |= bit;
-            if (d->pattern[k] > 0) {
-                d->sign_positive[ph] |= bit;
-            }
+    d->sign_mask = (1ULL << n) - 1;
+    for (int k = 0; k < n; k++) {
+        if (d->pattern[k] > 0) {
+            d->sign_positive |= 1ULL << k;
         }
     }
 }
@@ -115,7 +113,7 @@ void p25_demod_init_sync(p25_demod *d, p25_demod_cb cb, void *ctx, const p25_dem
     fsk4_ring_init(&d->x, d->buf, P25_DEMOD_RING);
     d->cb = cb;
     d->ctx = ctx;
-    d->hunt_t = 8 << Q;
+    d->hunt_t = 20 << Q;
     d->sign = 1;
 }
 
@@ -130,18 +128,6 @@ static bool fit_sync(const p25_demod *d, int32_t t, int sign, int32_t max, fsk4_
         p[k] = (int8_t)(sign * d->pattern[k]);
     }
     return fsk4_fit(v, p, n, G_MIN, max, f);
-}
-
-// 64 of the samples' sign bits from sample i on (bit k: sample i + k)
-static uint64_t sign_window(const p25_demod *d, uint32_t i)
-{
-    const uint32_t words = P25_DEMOD_RING / 32;
-    uint32_t w = (i & d->x.mask) >> 5, b = i & 31;
-    uint64_t lo = d->signs[w] | ((uint64_t)d->signs[(w + 1) % words] << 32);
-    if (!b) {
-        return lo;
-    }
-    return (lo >> b) | ((uint64_t)d->signs[(w + 2) % words] << (64 - b));
 }
 
 static int32_t oldest_t(const p25_demod *d)
@@ -215,14 +201,9 @@ static void hunt(p25_demod *d)
         }
         int32_t t = d->hunt_t;
         uint32_t i0 = (uint32_t)(t >> Q);
-        int ph = ((t & (ONE - 1)) + HUNT_STEP / 2) / HUNT_STEP;
-        if (ph >= 3) {
-            i0++;
-            ph = 0;
-        }
-        d->hunt_t = (ph == 2) ? (int32_t)((i0 + 1) << Q) : (int32_t)((i0 << Q) + (uint32_t)(ph + 1) * HUNT_STEP);
-        uint64_t win = sign_window(d, i0) & d->sign_mask[ph];
-        int same = n - __builtin_popcountll(win ^ d->sign_positive[ph]);
+        d->hunt_t = t + HUNT_STEP;
+        uint64_t win = fsk4_sign_window(d->signs, P25_DEMOD_RING, i0) & d->sign_mask;
+        int same = n - __builtin_popcountll(win ^ d->sign_positive);
         int sign = (same >= hunt_signs) ? 1 : (same <= n - hunt_signs) ? -1 : 0;
         fsk4_fit_t f;
         if (sign && fit_sync(d, t, sign, HUNT_ERR, &f) && (!d->cand || (f.err < d->cand_fit.err))) {
@@ -231,12 +212,12 @@ static void hunt(p25_demod *d)
             d->cand_sign = sign;
             d->cand_fit = f;
         }
-        if (d->cand && ((t - d->cand_t) > 2 * ONE)) { // the best of those close together, refined
+        if (d->cand && ((t - d->cand_t) > APART)) { // the best of those close together, refined
             int32_t c = d->cand_t;
             for (int s = -2; s <= 2; s++) {
                 fsk4_fit_t g;
-                if (s && fit_sync(d, c + s * FINE_STEP / 2, d->cand_sign, d->cand_fit.err, &g)) {
-                    d->cand_t = c + s * FINE_STEP / 2;
+                if (s && fit_sync(d, c + s * REFINE, d->cand_sign, d->cand_fit.err, &g)) {
+                    d->cand_t = c + s * REFINE;
                     d->cand_fit = g;
                 }
             }
@@ -301,19 +282,17 @@ static void track(p25_demod *d)
     }
 }
 
-void p25_demod_samples(p25_demod *d, const int16_t *x, int count)
+// a filtered sample in
+static void put(p25_demod *d, int32_t s)
 {
-    for (int k = 0; k < count; k++) {
-        int32_t s = fsk4_fir_step(&d->rrc, x[k]);
-        uint32_t i = d->x.n & d->x.mask;
-        if (s > (d->dc_slow >> 8)) {
-            d->signs[i >> 5] |= 1U << (i & 31);
-        } else {
-            d->signs[i >> 5] &= ~(1U << (i & 31));
-        }
-        fsk4_put(&d->x, s);
-        d->dc_slow += ((s << 8) - d->dc_slow) >> 10;
-    }
+    fsk4_sign_put(d->signs, P25_DEMOD_RING, d->x.n, s > (d->dc_slow >> 8));
+    fsk4_put(&d->x, s);
+    d->dc_slow += ((s << 8) - d->dc_slow) >> 11;
+}
+
+// after the samples in: hunting, tracking
+static void run(p25_demod *d)
+{
     int32_t oldest = oldest_t(d);
     if (d->hunt_t < oldest) {
         d->hunt_t = oldest;
@@ -335,4 +314,20 @@ void p25_demod_samples(p25_demod *d, const int16_t *x, int count)
         d->t -= by;
         d->cand_t -= by;
     }
+}
+
+void p25_demod_samples(p25_demod *d, const int16_t *x, int count)
+{
+    for (int k = 0; k < count; k++) {
+        put(d, fsk4_clip16(fsk4_fir_step(&d->rrc, x[k])));
+    }
+    run(d);
+}
+
+void p25_demod_filtered(p25_demod *d, const int16_t *y, int count)
+{
+    for (int k = 0; k < count; k++) {
+        put(d, y[k]);
+    }
+    run(d);
 }

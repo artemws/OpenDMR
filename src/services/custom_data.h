@@ -52,6 +52,8 @@
 #define CUSTOM_DATA_TYPE_LANGUAGE        0x44540008 // language.c: the language code
 #define CUSTOM_DATA_TYPE_P25_LOCKOUTS    0x44540009 // p25_lockouts.c: the talk groups locked out for good
 #define CUSTOM_DATA_TYPE_DSTAR           0x4454000A // dstar_radio.c: the D-STAR settings (dstar_radio.h)
+                                                    // 0x4454000B, 0x4454000C: taken by test builds (#139, not merged)
+#define CUSTOM_DATA_TYPE_USER_TONES      0x4454000D // sound.c: the user's tones (boot, talk permit, low battery)
 #define CUSTOM_DATA_TYPE_DMR_KEYS        0x4454000B // dmr_ep_glue.c: the DMR Enhanced Privacy keys (dmr_ep_glue.h)
 #define CUSTOM_DATA_TYPE_MENU_PLACES     0x4D454E55 // list.c ("MENU")
 

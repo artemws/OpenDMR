@@ -43,7 +43,8 @@
  * a miss is a moment quieter, not a burst), and the next decision looks only at the samples after that. Then the
  * audio AGC (hang) to the playback level.
  *
- * The delay: the recording read every 1 ms as it comes (afrx read_parts, about 3 ms late), the playback in frames of
+ * The delay: the recording read every 1 ms as it comes (38.4 kHz resampled to 8 kHz by the 1 ms tick, p25_phy.c
+ * AFREC_8K: about 3.7 ms late), the playback in frames of
  * 4 ms (not the decoders' 20 ms: a sample waits for its frame to fill). The playback never ends here (no squelch):
  * what queued while the speaker started would stay queued for good, the recording and the playback running at the
  * same rate (measured 2026-12-05); a frame finding queue_max samples queued is dropped (at the start only, then none).
@@ -69,7 +70,7 @@
 #define AGC_MIN_ENV   64
 #define RF_STEPS      14
 #define RF_CLIPPED    9000
-#define HALF          256 // samples: the RF gain decided once every 32 ms, however the recording is read
+#define HALF          256 // samples: the RF gain decided once every 32 ms
 
 // The RF gain's steps, least to most: the FD6818's gains (trx_rf_gain(): the PGA down first, then the mixer, the LNA,
 // the LNA short) and the gain relative to the most (Q16). Measured 2026-12-05 on COM23 with a HackRF tone: -69.2,
@@ -299,13 +300,19 @@ static const voice_play_cfg_t play_cfg = {
     .writes = &ssb_radio_stats[2],
 };
 
+// the recording's samples until the task reads them (p25_phy.c afrec_ring(): the 1 ms tick writes)
+#define REC_RING 1024
+static int16_t rec_ring[REC_RING] OVERLAY_BSS;
+
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT, // no band-pass, no de-emphasis
     .overlay = OVERLAY_AMBE,
     .play = &play_cfg,
     .rx_init = rx_init,
     .samples = samples,
-    .read_parts = true,
+    .rate = AFREC_8K, // the recording resampled to 8 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .stats = {
         .halves = &ssb_radio_stats[0],
     },

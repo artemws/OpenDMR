@@ -16,15 +16,15 @@ MKFONT = os.path.join(HERE, 'mkfont.py')
 # (variable_name, size, weight, extra_args). Medium, not Regular, for the text sizes: Regular's strokes looked faint on the
 # radio, beside the Medium Chinese font (mkfont_pack.py)
 FONTS = [
-    ('font_roboto12', 12, 'Medium', ['--latin-ext']),
-    ('font_roboto12_bold', 12, 'Bold', ['--latin-ext']),
-    ('font_roboto14', 14, 'Medium', ['--latin-ext']),
-    ('font_roboto17', 17, 'Medium', ['--latin-ext']),
-    ('font_roboto17_bold', 17, 'Bold', ['--latin-ext']),
-    ('font_roboto20', 20, 'Medium', ['--latin-ext']),
-    ('font_roboto22', 22, 'Medium', ['--latin-ext']),
-    ('font_roboto24_bold', 24, 'Bold', ['--latin-ext']),  # dual watch: a path's channel name
-    ('font_roboto32_bold', 32, 'Bold', ['--latin-ext']),
+    ('font_roboto12', 12, 'Medium', ['--latin-ext', '--ext-from', '0xA0']),
+    ('font_roboto12_bold', 12, 'Bold', ['--latin-ext', '--ext-from', '0xA0']),
+    ('font_roboto14', 14, 'Medium', ['--latin-ext', '--ext-from', '0xA0']),
+    ('font_roboto17', 17, 'Medium', ['--latin-ext', '--ext-from', '0xA0']),
+    ('font_roboto17_bold', 17, 'Bold', ['--latin-ext', '--ext-from', '0xA0']),
+    ('font_roboto20', 20, 'Medium', ['--latin-ext', '--ext-from', '0xA0']),
+    ('font_roboto22', 22, 'Medium', ['--latin-ext', '--ext-from', '0xA0']),
+    ('font_roboto24_bold', 24, 'Bold', ['--latin-ext', '--ext-from', '0xA0']),  # dual watch: a path's channel name
+    ('font_roboto32_bold', 32, 'Bold', ['--latin-ext', '--ext-from', '0xA0']),
     ('font_roboto44_bold', 44, 'Bold', []),  # ASCII only: times, frequencies, callsigns (qso_panel.c: 32 px otherwise)
 ]
 
@@ -45,5 +45,5 @@ for name, size, weight, extra in SAIRA_FONTS:
 
 # The grid's tiles (grid_view.c): Atkinson Hyperlegible, drawn anti-aliased (font.c), Latin only (Han: Roboto 17 px)
 ATKINSON = os.path.join(HERE, 'ttf', 'AtkinsonHyperlegible-Regular.ttf')
-subprocess.check_call([sys.executable, MKFONT, ATKINSON, '15', 'font_atkinson15', '--latin-ext',
+subprocess.check_call([sys.executable, MKFONT, ATKINSON, '15', 'font_atkinson15', '--latin-ext', '--ext-from', '0xA0',
                        '--licence', 'OFL-AtkinsonHyperlegible.txt'])

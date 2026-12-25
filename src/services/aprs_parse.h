@@ -49,4 +49,23 @@ typedef struct {
 // false: not an APRS packet of a kind kept (an object, an item, a third-party packet, telemetry ...), or broken
 bool aprs_parse(const uint8_t *frame, int length, aprs_packet_t *out);
 
+// An APRS message (APRS 1.0.1 chapter 14, ":ADDRESSEE:text{id"), its acknowledgement (":ADDRESSEE:ackid") or
+// rejection ("rejid"). The reply-ack form ("{MM}AA", aprs.org/aprs11/replyacks.txt) gives the id MM. Telemetry
+// definitions (PARM. UNIT. EQNS. BITS.) are not messages
+#define APRS_MESSAGE_TEXT_MAX 68 // 67 octets and its 0
+#define APRS_MESSAGE_ID_MAX   6  // 5 characters and its 0
+
+enum { APRS_MESSAGE_TEXT = 0, APRS_MESSAGE_ACK = 1, APRS_MESSAGE_REJ = 2 };
+
+typedef struct {
+    char from[APRS_CALL_MAX];
+    char to[APRS_CALL_MAX];          // the addressee, its padding spaces left out
+    uint8_t kind;                    // APRS_MESSAGE_xxx
+    char id[APRS_MESSAGE_ID_MAX];    // "": none (a text that wants no acknowledgement)
+    char text[APRS_MESSAGE_TEXT_MAX]; // UTF-8 as sent (APRS says ASCII; some send UTF-8)
+} aprs_message_t;
+
+// false: not a message (or a telemetry definition, or broken)
+bool aprs_parse_message(const uint8_t *frame, int length, aprs_message_t *out);
+
 #endif

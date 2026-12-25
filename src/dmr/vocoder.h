@@ -42,7 +42,11 @@ bool vocoder_sync(void);
 // OVERLAY_APRS: no code, only the RAM (ckcpu.ld .aprs_rx) for the APRS receiver (aprs_radio.c)
 // OVERLAY_YSF_VW: the P25 overlay's IMBE code for YSF VW calls, only the codec's variables cleared: the YSF receiver's
 // state (ckcpu.ld .ysf_rx, above them) kept
-enum { OVERLAY_NONE, OVERLAY_AMBE, OVERLAY_P25, OVERLAY_M17, OVERLAY_APRS, OVERLAY_YSF_VW };
+// OVERLAY_IDENT: no code, only the RAM (ckcpu.ld .ident_rx) for the mode identification receiver (ident_radio.c)
+// OVERLAY_SSTV_TX: no code, only the RAM (ckcpu.ld .sstv_tx) for the SSTV sender (sstv_tx.c)
+// OVERLAY_TETRA: no code, only the RAM (ckcpu.ld .tetra_rx) for the TETRA receiver (tetra_radio.c)
+enum { OVERLAY_NONE, OVERLAY_AMBE, OVERLAY_P25, OVERLAY_M17, OVERLAY_APRS, OVERLAY_YSF_VW, OVERLAY_IDENT,
+       OVERLAY_SSTV_TX, OVERLAY_TETRA };
 void overlay_use(int which);
 int overlay_loaded(void); // which one is in the RAM
 // The owner of the overlay RAM while a receiver or transmitter runs from it (P25, NXDN, M17: their code, state and

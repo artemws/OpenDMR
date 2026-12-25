@@ -34,15 +34,15 @@
 
 #include "fsk4.h"
 
-void fsk4_ring_init(fsk4_ring *r, int32_t *buf, uint32_t size)
+void fsk4_ring_init(fsk4_ring *r, int16_t *buf, uint32_t size)
 {
-    memset(buf, 0, size * sizeof(int32_t));
+    memset(buf, 0, size * sizeof(int16_t));
     r->x = buf;
     r->mask = size - 1;
     r->n = 0;
 }
 
-// Catmull-Rom between p1 and p2, the fraction in Q8: with the samples within +-65535 every product stays in 32 bits
+// Catmull-Rom between p1 and p2, the fraction in Q8: with 16-bit samples every product stays in 32 bits
 int32_t fsk4_at(const fsk4_ring *r, int32_t t)
 {
     int32_t i = t >> FSK4_Q;
@@ -62,13 +62,27 @@ void fsk4_rebase(fsk4_ring *r, uint32_t by)
     r->n -= by;
 }
 
-// Q12, sum 4096: dmr_soft/py/dmr_tone.py rrc(0.2), 8 kHz, 4800 symbols/s
-const int16_t fsk4_rrc_4800[FSK4_RRC_TAPS] = {19,  -9,   -27, 76,   -57, -92,  246, -113, -451, 1167, 2578,
-                                               1167, -451, -113, 246, -92, -57, 76,   -27,  -9,   19};
-
-void fsk4_fir_init(fsk4_fir *f, const int16_t *taps, int32_t *hist, int n, int shift)
+uint64_t fsk4_sign_window(const uint32_t *words, uint32_t size, uint32_t i)
 {
-    memset(hist, 0, (size_t)n * sizeof(int32_t));
+    const uint32_t per = size / 4, pw = per / 32; // a phase's bits, words
+    const uint32_t *ph = &words[(i & 3) * pw];
+    uint32_t at = (i >> 2) & (per - 1);
+    uint32_t w = at >> 5, b = at & 31;
+    uint64_t lo = ph[w] | ((uint64_t)ph[(w + 1) % pw] << 32);
+    if (!b) {
+        return lo;
+    }
+    return (lo >> b) | ((uint64_t)ph[(w + 2) % pw] << (64 - b));
+}
+
+// Q12, sum 4096: dmr_soft/py/dmr_tone.py rrc(0.2, 19200, 4800, 6), the first half and the middle
+const int16_t fsk4_rrc_4800[FSK4_RRC_TAPS / 2 + 1] = {8,   10,  1,    -11,  -17, -8,  12,  30,  28,
+                                                     0,   -39, -59,  -38,  22,  87,  106, 48,  -74,
+                                                     -188, -204, -54, 257, 640, 955, 1072};
+
+void fsk4_fir_init(fsk4_fir *f, const int16_t *taps, int16_t *hist, int n, int shift)
+{
+    memset(hist, 0, 2 * (size_t)n * sizeof(int16_t));
     f->taps = taps;
     f->hist = hist;
     f->n = n;
@@ -78,14 +92,19 @@ void fsk4_fir_init(fsk4_fir *f, const int16_t *taps, int32_t *hist, int n, int s
 
 int32_t fsk4_fir_step(fsk4_fir *f, int32_t x)
 {
-    f->hist[f->pos] = x;
-    int32_t acc = 0;
-    int k = f->pos;
-    for (int j = 0; j < f->n; j++) {
-        acc += f->taps[j] * f->hist[k];
-        k = (k == 0) ? (f->n - 1) : (k - 1);
+    int n = f->n, pos = f->pos;
+    int16_t v = fsk4_clip16(x);
+    f->hist[pos] = v;
+    f->hist[pos + n] = v;
+    f->pos = (pos + 1 == n) ? 0 : (pos + 1);
+    // the oldest at h[0], the newest at h[n - 1]: taps j and n - 1 - j on the same pair
+    const int16_t *h = &f->hist[pos + 1];
+    const int16_t *t = f->taps;
+    int half = n / 2;
+    int32_t acc = t[half] * h[half];
+    for (int j = 0; j < half; j++) {
+        acc += t[j] * (h[j] + h[n - 1 - j]);
     }
-    f->pos = (f->pos + 1) % f->n;
     return acc >> f->shift;
 }
 

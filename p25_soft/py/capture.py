@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""A P25 transmission recorded as the software receivers get it (the FD6818's discriminator at 8 kHz, FM_BANDWIDTH 0x0F):
-the transmitter (P25) sends p25_txcheck.py's numbered test frames, the receiver (in M17 mode: its raw recording tap,
-m17_radio.c m17_raw_tap) takes 12000 samples (1.5 s) from --after seconds on. Saved: <name>.raw (16-bit, 8 kHz) and
-<name>.json (fn0, the source ID, the lead, the talk group: tools/debug/p25_txcheck.py sent_stream() rebuilds what was sent).
+"""A P25 transmission recorded as the software receivers get it (the FD6818's discriminator at 19.2 kHz,
+FM_BANDWIDTH 0x0F): the transmitter (P25) sends p25_txcheck.py's numbered test frames, the receiver (in M17 mode: its
+raw recording tap, m17_radio.c m17_raw_tap) takes 12000 samples (0.625 s) from --after seconds on. Saved: <name>.raw
+(16-bit, 19.2 kHz) and <name>.json (fn0, the source ID, the lead, the talk group: tools/debug/p25_txcheck.py sent_stream() rebuilds what was sent).
   py p25_soft/py/capture.py name [--tx COM23] [--rx COM22] [--after 0.6] [--seconds 3] [--set p25_tx_low_power=1]
 Both radios on the same frequency, the transmitter in P25, the receiver in M17 (the ELF of src/build).
 """

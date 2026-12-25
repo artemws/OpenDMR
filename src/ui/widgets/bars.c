@@ -120,17 +120,23 @@ void bars_draw_status(const bars_status_t *data)
 
     snprintf(buffer, sizeof(buffer), "%d%%", percent);
     int32_t percent_width = font_text_width(&font_roboto17, buffer) + 8;
+    // both items when the room is there (or made by the percentage), else the first alone ("SSTV" beside the badges
+    // and the GPS pin)
+    int32_t item1_width =
+        data->item1 ? font_text_width((data->item1_bold ? &font_roboto17_bold : &font_roboto17), data->item1) : 0;
+    int32_t room = right - (30 + 6) - (gps_on ? (ICONS_WIDTH + 4) : 0) - (locked ? (16 + 4) : 0) -
+                   (data->scanning ? (ICONS_WIDTH + 4) : 0);
+    int32_t end = x + ((unread > 0) ? badge_width(unread) : 0) + ((stations > 0) ? badge_width(stations) : 0) +
+                  item1_width;
+
     if (data->item2) {
-        int32_t end =
-            x + ((unread > 0) ? badge_width(unread) : 0) + ((stations > 0) ? badge_width(stations) : 0) +
-            (data->item1
-                 ? (font_text_width((data->item1_bold ? &font_roboto17_bold : &font_roboto17), data->item1) + 10)
-                 : 0) +
-            font_text_width(&font_roboto17, data->item2);
-        int32_t room = right - (30 + 6) - (gps_on ? (ICONS_WIDTH + 4) : 0) - (locked ? (16 + 4) : 0) -
-                       (data->scanning ? (ICONS_WIDTH + 4) : 0);
-        hide_percent = (end > (room - percent_width)) && (end <= room);
+        int32_t both = end + (data->item1 ? 10 : 0) + font_text_width(&font_roboto17, data->item2);
+
+        if (both <= room) {
+            end = both;
+        }
     }
+    hide_percent = (end > (room - percent_width)) && (end <= room);
 
     icons_draw_battery(right - 30, (WIDGET_STATUS_BAR_HEIGHT - 14) / 2, percent, (low ? THEME_COLOUR_WARNING : text),
                        ((low && hide_percent) ? THEME_COLOUR_WARNING : text));
@@ -174,7 +180,7 @@ void bars_draw_status(const bars_status_t *data)
         x = font_draw_text(x, text_y, buffer, &font_roboto17_bold, FONT_ALIGN_LEFT, theme_colour(text)) + 10;
     }
 
-    if (data->item1) {
+    if (data->item1 && ((x + item1_width) <= right)) {
         x = font_draw_text(x, text_y, data->item1, (data->item1_bold ? &font_roboto17_bold : &font_roboto17),
                            FONT_ALIGN_LEFT, theme_colour(text)) +
             10;
@@ -295,17 +301,24 @@ void bars_draw_keys(const char *left, const char *right)
 #define HINT_BAR_SHADE 20 // of 256: the hint bar's face from the cards' toward black
 #define HINT_MARK_W   16 // the arrows', the knob's and the menu key's marks (as 17 px text)
 
-// The arrows: four small triangles around a centre
-static void draw_arrows_mark(int32_t x, int32_t cy, theme_colour_t colour)
+// The arrows: four small triangles around a centre, those of lit (BARS_ARROW_x; 0: all) in colour, the others dim
+static void draw_arrows_lit(int32_t x, int32_t cy, theme_colour_t colour, uint8_t lit)
 {
     int32_t cx = x + (HINT_MARK_W / 2);
 
+#define ARROW_COLOUR(bit) (((lit == 0) || (lit & (bit))) ? colour : THEME_COLOUR_OFF)
     for (int32_t d = 0; d < 4; d++) {
-        draw_fill_rect(cx - d, cy - 8 + d, (2 * d) + 1, 1, colour); // up
-        draw_fill_rect(cx - d, cy + 8 - d, (2 * d) + 1, 1, colour); // down
-        draw_fill_rect(cx - 8 + d, cy - d, 1, (2 * d) + 1, colour); // left
-        draw_fill_rect(cx + 8 - d, cy - d, 1, (2 * d) + 1, colour); // right
+        draw_fill_rect(cx - d, cy - 8 + d, (2 * d) + 1, 1, ARROW_COLOUR(BARS_ARROW_UP));
+        draw_fill_rect(cx - d, cy + 8 - d, (2 * d) + 1, 1, ARROW_COLOUR(BARS_ARROW_DOWN));
+        draw_fill_rect(cx - 8 + d, cy - d, 1, (2 * d) + 1, ARROW_COLOUR(BARS_ARROW_LEFT));
+        draw_fill_rect(cx + 8 - d, cy - d, 1, (2 * d) + 1, ARROW_COLOUR(BARS_ARROW_RIGHT));
     }
+#undef ARROW_COLOUR
+}
+
+static void draw_arrows_mark(int32_t x, int32_t cy, theme_colour_t colour)
+{
+    draw_arrows_lit(x, cy, colour, 0);
 }
 
 // The knob: a ring with a notch at its top
@@ -327,6 +340,9 @@ static void draw_menu_mark(int32_t x, int32_t cy, theme_colour_t colour)
 
 static const char *hint_key_name(bars_key_t key)
 {
+    if (key == BARS_KEY_PTT) {
+        return "PTT";
+    }
     return text((key == BARS_KEY_MENU) ? TEXT_MENU : TEXT_UI_BACK);
 }
 
@@ -335,7 +351,15 @@ static int32_t draw_hint(int32_t x, int32_t text_y, int32_t cy, const bars_hint_
 {
     int32_t start = x;
 
-    if ((hint->key == BARS_KEY_ARROWS) || (hint->key == BARS_KEY_KNOB) || (hint->key == BARS_KEY_MENU)) {
+    if ((hint->key == BARS_KEY_ARROWS_KNOB) || ((hint->key == BARS_KEY_ARROWS) && hint->arrows)) {
+        if (draw) { // the arrows (some lit), the knob beside
+            draw_arrows_lit(x, cy, THEME_COLOUR_TEXT, hint->arrows);
+            if (hint->key == BARS_KEY_ARROWS_KNOB) {
+                draw_knob_mark(x + HINT_MARK_W + HINT_KEY_GAP, cy, THEME_COLOUR_TEXT);
+            }
+        }
+        x += HINT_MARK_W + HINT_KEY_GAP + ((hint->key == BARS_KEY_ARROWS_KNOB) ? (HINT_MARK_W + HINT_KEY_GAP) : 0);
+    } else if ((hint->key == BARS_KEY_ARROWS) || (hint->key == BARS_KEY_KNOB) || (hint->key == BARS_KEY_MENU)) {
         if (draw) {
             ((hint->key == BARS_KEY_ARROWS) ? draw_arrows_mark
                                             : ((hint->key == BARS_KEY_KNOB) ? draw_knob_mark : draw_menu_mark))(

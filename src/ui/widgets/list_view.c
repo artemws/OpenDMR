@@ -34,6 +34,7 @@
 #include "util.h"
 #include "paint.h"
 #include "text.h"
+#include "extra_options.h"
 
 // Lists of docs/ui-design.md (5.6), flat (#menu redesign, after Ferrite): rows of a number (1, 2 ...: the digit
 // keys jump to them), a name and a value on the right in the dim colour (On / Off as a switch), the selected row filled
@@ -168,6 +169,31 @@ static int32_t value_width(const list_view_row_t *data, const font_t *font)
 #define SWATCH_HEIGHT 18
 #define SWATCH_X      (ROW_RIGHT - SWATCH_WIDTH)
 
+// The menus' font size (widgets.h): fewer, taller rows of a larger font, the same screenful from LIST_VIEW_TOP
+// to the hint bar (9 x 28 = 7 x 36 = 252 px)
+int32_t list_view_rows_shown(void)
+{
+    return (extra_options_font_size() == EXTRA_OPTION_FONT_SIZE_LARGE) ? 7 : LIST_VIEW_ROWS;
+}
+
+int32_t list_view_row_height_shown(void)
+{
+    return (extra_options_font_size() == EXTRA_OPTION_FONT_SIZE_LARGE) ? 36 : LIST_VIEW_ROW_HEIGHT;
+}
+
+const font_t *list_view_font_shown(void)
+{
+    return (extra_options_font_size() == EXTRA_OPTION_FONT_SIZE_LARGE) ? &font_roboto20 : &font_roboto17;
+}
+
+const font_t *list_view_small_font_shown(void)
+{
+    return (extra_options_font_size() == EXTRA_OPTION_FONT_SIZE_LARGE) ? &font_roboto17 : &font_roboto14;
+}
+
+static void draw_row_at_sized(int32_t y, int32_t h, const font_t *font, const font_t *small_font,
+                              const list_view_row_t *data, bool separator);
+
 void list_view_draw_row(int32_t row, const list_view_row_t *data)
 {
     if ((row >= 0) && (row < LIST_VIEW_ROWS)) {
@@ -175,24 +201,43 @@ void list_view_draw_row(int32_t row, const list_view_row_t *data)
     }
 }
 
+void list_view_draw_row_shown(int32_t row, const list_view_row_t *data)
+{
+    int32_t rows = list_view_rows_shown();
+    int32_t height = list_view_row_height_shown();
+
+    if ((row >= 0) && (row < rows)) {
+        // the row's own draw (below) at the chosen size: a private copy of the call with the size's font and height
+        draw_row_at_sized(LIST_VIEW_TOP + (row * height), height, list_view_font_shown(), list_view_small_font_shown(),
+                          data, row < (rows - 1));
+    }
+}
+
 void list_view_draw_row_at(int32_t y, const list_view_row_t *data, bool separator)
 {
-    const font_t *font = &font_roboto17;
-    int32_t text_y = y + ((LIST_VIEW_ROW_HEIGHT - font->line_height) / 2);
+    draw_row_at_sized(y, LIST_VIEW_ROW_HEIGHT, &font_roboto17, &font_roboto14, data, separator);
+}
+
+// A row at y of height h in font (small_font one size smaller, for what does not fit): the box and every part of
+// the row centred on h
+static void draw_row_at_sized(int32_t y, int32_t h, const font_t *font, const font_t *small_font,
+                              const list_view_row_t *data, bool separator)
+{
+    int32_t text_y = y + ((h - font->line_height) / 2);
     int32_t x = NAME_X;
     theme_colour_t name_colour = data->selected ? THEME_COLOUR_ON_ACCENT
                                                 : (data->dimmed ? THEME_COLOUR_TEXT_DIM : THEME_COLOUR_TEXT);
     theme_colour_t value_colour = data->selected ? THEME_COLOUR_ON_ACCENT : THEME_COLOUR_TEXT_DIM;
     int on = (data->is_bool && (data->cursor <= 0)) ? switch_value(data->value) : -1; // a bool: a switch
 
-    draw_row_box(y, LIST_VIEW_ROW_HEIGHT, data->selected, NAME_X, separator);
+    draw_row_box(y, h, data->selected, NAME_X, separator);
 
     if (data->number > 0) {
         char digit[4];
 
         snprintf(digit, sizeof(digit), "%u", (unsigned)data->number);
-        draw_text(NUMBER_W / 2, y + ((LIST_VIEW_ROW_HEIGHT - font_roboto14.line_height) / 2), digit, &font_roboto14,
-                  FONT_ALIGN_CENTER, data->selected ? THEME_COLOUR_ON_ACCENT : THEME_COLOUR_TEXT_DIM);
+        draw_text(NUMBER_W / 2, y + ((h - small_font->line_height) / 2), digit, small_font, FONT_ALIGN_CENTER,
+                  data->selected ? THEME_COLOUR_ON_ACCENT : THEME_COLOUR_TEXT_DIM);
     }
 
     // the value first, the name in what is left: a long value (a key combination) a size smaller, then the name too,
@@ -202,18 +247,18 @@ void list_view_draw_row_at(int32_t y, const list_view_row_t *data, bool separato
     const font_t *name_font = font;
 
     if (on >= 0) {
-        name_right = switch_draw(right, y + ((LIST_VIEW_ROW_HEIGHT - SWITCH_HEIGHT) / 2), (on == 1)) - NAME_GAP;
+        name_right = switch_draw(right, y + ((h - SWITCH_HEIGHT) / 2), (on == 1)) - NAME_GAP;
     } else if (data->value) {
-        const font_t *value_font = (data->small_value ? &font_roboto14 : font);
+        const font_t *value_font = (data->small_value ? small_font : font);
         int level = (data->cursor <= 0) ? percentage(data->value) : -1;
         int32_t name_width = (data->name ? font_text_width(font, data->name) : 0);
         int32_t width = value_width(data, value_font);
 
         if ((x + name_width + NAME_GAP + width) > right) {
-            value_font = &font_roboto14;
+            value_font = small_font;
             width = value_width(data, value_font);
             if ((x + name_width + NAME_GAP + width) > right) {
-                name_font = &font_roboto14;
+                name_font = small_font;
             }
         }
         draw_value(right, text_y + (font->ascent - value_font->ascent), data, value_font, value_colour,
@@ -223,7 +268,7 @@ void list_view_draw_row_at(int32_t y, const list_view_row_t *data, bool separato
         int32_t bx = right - font_text_width(value_font, "100%") - NAME_GAP - LEVEL_W;
 
         if ((level >= 0) && ((bx - NAME_GAP) > x)) {
-            int32_t by = y + ((LIST_VIEW_ROW_HEIGHT - LEVEL_H) / 2);
+            int32_t by = y + ((h - LEVEL_H) / 2);
 
             level_bar_draw(bx, by, LEVEL_W, LEVEL_H, level, value_colour);
             name_right = bx - NAME_GAP;
@@ -240,7 +285,7 @@ void list_view_draw_row_at(int32_t y, const list_view_row_t *data, bool separato
 
     if (data->swatch) {
         // the frame, filled later (list_view_fill_swatch())
-        int32_t sy = y + ((LIST_VIEW_ROW_HEIGHT - SWATCH_HEIGHT) / 2);
+        int32_t sy = y + ((h - SWATCH_HEIGHT) / 2);
         theme_colour_t frame = data->selected ? THEME_COLOUR_ON_ACCENT : THEME_COLOUR_TEXT_LABEL;
 
         draw_fill_rect(SWATCH_X, sy, SWATCH_WIDTH, 1, frame);

@@ -1,4 +1,4 @@
-/* PC test of src/services/nxdn_core.c on the radio's FM recordings: raw 16-bit little-endian 8 kHz samples (from
+/* PC test of src/services/nxdn_core.c on the radio's FM recordings: raw 16-bit little-endian 19.2 kHz samples (from
    the .af.npy files, nxdn/c/run.py) in blocks of 256 as the radio gives them; per frame the LICH, SACCH, VCH.
    NXDN96=1 in the environment: the recordings are NXDN96 (4800 symbols/s). */
 #include <stdio.h>

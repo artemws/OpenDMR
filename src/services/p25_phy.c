@@ -225,38 +225,65 @@ int nxdn_af_capture(int halves, uint32_t fm_bandwidth, int work_mode)
     return n;
 }
 
-/* The software receivers (afrx.c: NXDN, M17, DMR): the modem in FM, recording all the time, the DMR handlers standing
-   aside as for the physical layer receive. FM_BANDWIDTH (afrec_start()): 0x1F (NXDN) the band-pass off (it cut the
-   4FSK under 300 Hz), the de-emphasis on (undone in software); 0x0F neither; FM_DEV_COEF as for 12.5 kHz FM. */
-#define NXDN_FM_WORK_MODE 0x80
-#define NXDN_FM_BW_VALUE  0x1F
-#define NXDN_FM_DEV       (*(volatile uint32_t *)(MODEM_REG_BASE + 0x0504))
-static uint32_t nxdn_saved_wm, nxdn_saved_bw, nxdn_saved_dev, nxdn_saved_phy_wm;
-static uint32_t nxdn_last_sw;
-static uint32_t sw_seen_us;  // when the last change of FM_ADDR_SW was seen (late by up to the reader's poll: safe)
-static bool early_done;      // the first quarter of the half being written already read (afrec_read())
-static bool read_parts;      // afrec_start(): the half being written read as it comes
-static int parts_n;          // samples of the half being written read already (read_parts)
-static bool early_skip;      // that half not read early (the reader came too late)
-static uint32_t sw_changes;  // changes of FM_ADDR_SW seen since the start: early reads from the second on (after the
-                             // first, once after the power-on, a quarter read early still changed)
-static uint32_t nxdn_bw = NXDN_FM_BW_VALUE; // the recording's FM_BANDWIDTH (afrec_start())
-volatile uint32_t afrec_rewrites; // WORK_MODE / FM_BANDWIDTH found changed and put back
-volatile uint32_t afrec_early_late; // early reads given up: the reader came too late (a change of FM_ADDR_SW missed?)
-volatile uint32_t afrec_early = 1; // not 0: the first quarter of a half read while the modem writes the second (tests)
-volatile uint32_t afrec_half_us;   // when the last half was seen finished (afrec_read(): late by up to its caller's poll)
-#define EARLY_US 18000             // a quarter (128 samples) is 16 ms: read 2 ms after it should be written ...
-#define LATE_US  30000             // ... but not after 30 ms: a half is 32 ms, a change of FM_ADDR_SW not seen by then
-                                   // was missed (the reader held up): which half is written then is not known
-#define PARTS_LATE_US 2000 // read_parts: the samples written this long before (the modem's half switch seen late)
-#define PARTS_MIN     8    // ... at least this many
-#ifdef OPENDMR_DEBUG_MODEM
-// the check: a quarter read early, compared with the same samples once its half is finished (they must not change)
-static int16_t early_copy[128];
-volatile uint32_t afrec_early_checks, afrec_early_mismatch;
-#endif
+/* The software receivers (afrx.c): the modem in FM, recording all the time, the DMR handlers standing aside as for
+   the physical layer receive. FM_BANDWIDTH 0x0F (AFREC_BW_FLAT): no band-pass, no de-emphasis; FM_DEV_COEF as for
+   12.5 kHz FM.
 
-bool afrec_start(uint32_t bw, bool parts)
+   The recording at 38.4 kHz (2026-12-22: the rate divider 0x1100001C bits 26:16, 0x600 for 8 kHz, here 0x140; measured
+   38409/s): two halves of 256 samples, 6.67 ms each, too short for the receivers' task, so the 1 ms tick reads it
+   (afrec_tick(), the FreeRTOS tick hook): the samples written 2 ms before, the rest of a half once the modem switches.
+   Into the receiver's ring (afrec_ring(), in its overlay) at one of three rates:
+   - AFREC_19K2: each sample's high byte (the modem's RAM answers byte loads only, each ~0.6 us: the low byte below
+     the noise of the digital modes), two in a row averaged (the digital receivers: DMR, P25, YSF, NXDN, D-STAR, M17,
+     the mode identification);
+   - AFREC_8K: the samples whole, resampled to 8 kHz by a polyphase low-pass (5 up, 24 down: 56 taps a phase, flat to
+     3.3 kHz within 0.4 dB, -49 dB from 4.7 kHz; 0.73 ms late): the audio played (SSB, the APRS channel's FM), its
+     level as the old 8 kHz recording's (measured: the same within 0.3 dB);
+   - AFREC_38K4: the samples whole (TETRA).
+   The samples' clock: afrec_edge() times the end of a half (spinning for it) against the input samples' count. */
+#define NXDN_FM_WORK_MODE 0x80
+#define NXDN_FM_DEV       (*(volatile uint32_t *)(MODEM_REG_BASE + 0x0504))
+#define AFREC_RATE_REG    (*(volatile uint32_t *)(MODEM_REG_BASE + 0x001C))
+#define AFREC_RATE_SHIFT  16
+#define AFREC_RATE_MASK   (0x7FFu << AFREC_RATE_SHIFT)
+#define AFREC_DIV         0x140u  // 8000 x 0x600 / 0x140 = 38400 Hz
+#define SAMPLE_NS         26042u  // a sample
+#define HALF_US           6667u   // 256 of them
+#define MARGIN_US         2000u   // the samples written this long before read (the half switch seen up to 1 ms late)
+#define RS_T              56      // the resampler's taps a phase
+#define RS_LINE           64      // its history (a power of 2, at least RS_T), kept twice: no wrapping in the sums
+static uint32_t nxdn_saved_wm, nxdn_saved_bw, nxdn_saved_dev, nxdn_saved_phy_wm, saved_rate;
+static uint32_t nxdn_bw = AFREC_BW_FLAT; // the recording's FM_BANDWIDTH (afrec_start())
+volatile uint32_t afrec_rewrites; // WORK_MODE / FM_BANDWIDTH found changed and put back
+static volatile bool rec_on;       // the tick reads the recording
+static uint8_t rate;               // AFREC_19K2 ...
+static int16_t *volatile ring;     // the receiver's (in its overlay: given once it is claimed, afrec_ring())
+static uint32_t ring_n;            // a power of 2
+static volatile uint32_t ring_w, ring_r; // written (afrec_tick()) and read (afrec_read()) samples, free running
+static uint32_t seen_sw, seen_us;  // FM_ADDR_SW last seen by the tick, when its change was seen
+static uint32_t changes;           // changes seen since the ring was given (samples taken from the second on)
+static int pos;                    // samples of the half being written taken already
+static volatile uint64_t in_n;     // samples taken since the ring was given (the input's, 38.4 kHz)
+static uint32_t halves_done, halves_read;
+#define NONE (-129)
+static int32_t first = NONE;       // AFREC_19K2: the first of a pair (its high byte)
+static int16_t rs_line[2 * RS_LINE]; // AFREC_8K: the history, rs_line[at + RS_LINE - k] the sample k before the last
+static uint32_t rs_at;             // the last's place
+static uint32_t rs_next;           // samples to take until the next output
+static uint8_t rs_phase;           // its phase (fifths of a sample)
+volatile uint32_t afrec_stats[6];  // halves, samples lost (the ring full), halves lost (the tick late), the tick's max
+                                   // us, its us in all, samples taken
+
+// the resampler's taps: phase k's tap j on the sample j before (remez, 280 taps at 192 kHz, x 5), Q15
+static const int16_t RS_TAPS[5][RS_T] = {
+    {-174, 24, 78, 156, 234, 277, 253, 147, -25, -215, -351, -368, -229, 44, 366, 612, 655, 422, -64, -669, -1167, -1308, -897, 131, 1668, 3441, 5077, 6202, 6549, 6033, 4780, 3085, 1331, -121, -1029, -1320, -1088, -548, 48, 491, 668, 576, 304, -18, -269, -377, -332, -178, 13, 174, 264, 272, 220, 140, 65, 17},
+    {6, 32, 93, 173, 246, 278, 238, 117, -64, -249, -366, -353, -183, 108, 426, 641, 632, 342, -182, -785, -1231, -1275, -740, 404, 2015, 3792, 5354, 6340, 6514, 5834, 4464, 2726, 1007, -351, -1136, -1309, -997, -426, 154, 550, 669, 532, 239, -77, -303, -379, -308, -141, 49, 199, 272, 266, 205, 124, 53, 12},
+    {8, 42, 108, 189, 257, 276, 220, 84, -102, -280, -375, -331, -132, 174, 482, 660, 596, 253, -303, -895, -1279, -1218, -558, 697, 2369, 4134, 5607, 6444, 6444, 5607, 4134, 2369, 697, -558, -1218, -1279, -895, -303, 253, 596, 660, 482, 174, -132, -331, -375, -280, -102, 84, 220, 276, 257, 189, 108, 42, 8},
+    {12, 53, 124, 205, 266, 272, 199, 49, -141, -308, -379, -303, -77, 239, 532, 669, 550, 154, -426, -997, -1309, -1136, -351, 1007, 2726, 4464, 5834, 6514, 6340, 5354, 3792, 2015, 404, -740, -1275, -1231, -785, -182, 342, 632, 641, 426, 108, -183, -353, -366, -249, -64, 117, 238, 278, 246, 173, 93, 32, 6},
+    {17, 65, 140, 220, 272, 264, 174, 13, -178, -332, -377, -269, -18, 304, 576, 668, 491, 48, -548, -1088, -1320, -1029, -121, 1331, 3085, 4780, 6033, 6549, 6202, 5077, 3441, 1668, 131, -897, -1308, -1167, -669, -64, 422, 655, 612, 366, 44, -229, -368, -351, -215, -25, 147, 253, 277, 234, 156, 78, 24, -174},
+};
+
+bool afrec_start(uint32_t bw, uint8_t r)
 {
     if (active || tx_active) {
         return false;
@@ -271,44 +298,145 @@ bool afrec_start(uint32_t bw, bool parts)
     nxdn_bw = bw;
     NXDN_FM_BW = bw;
     NXDN_FM_DEV = 0x40A25;
-    nxdn_last_sw = NXDN_FM_ADDR_SW & 3;
-    early_done = false;
-    read_parts = parts;
-    parts_n = 0;
-    early_skip = false;
-    sw_changes = 0; // no early read before changes of FM_ADDR_SW are seen (their time unknown)
+    saved_rate = AFREC_RATE_REG;
+    AFREC_RATE_REG = (saved_rate & ~AFREC_RATE_MASK) | (AFREC_DIV << AFREC_RATE_SHIFT);
+    uint32_t psr = irq_save();
+    rate = r;
+    ring = NULL;
+    rec_on = true;
+    irq_restore(psr);
     return true;
 }
 
-void afrec_stop(void)
+void afrec_ring(int16_t *r, uint32_t n)
 {
-    if (!active) {
+    uint32_t psr = irq_save();
+    ring_n = n;
+    ring_w = ring_r = 0;
+    seen_sw = NXDN_FM_ADDR_SW & 3;
+    changes = 0;
+    pos = 0;
+    in_n = 0;
+    first = NONE;
+    memset(rs_line, 0, sizeof(rs_line));
+    rs_at = 0;
+    rs_next = 1; // output 0 at sample 0 (phase 0)
+    rs_phase = 0;
+    halves_done = halves_read = 0;
+    ring = r;
+    irq_restore(psr);
+}
+
+static inline void RAM_CODE put(int16_t *rg, uint32_t *w, int32_t v)
+{
+    if ((*w - ring_r) < ring_n) {
+        rg[*w & (ring_n - 1)] = (int16_t)v;
+        (*w)++;
+    } else {
+        afrec_stats[1]++;
+    }
+}
+
+// AFREC_8K: one sample in; an output each 4.8 (n0 = floor(24 m / 5), its phase 24 m mod 5: the next 4 later at phase
+// + 4, or 5 later at phase - 1). From the flash (its cache): from the RAM it took twice as long (the CPU fetching its
+// instructions and the data from the same RAM)
+static void __attribute__((noinline)) rs_in(int16_t *rg, uint32_t *w, int32_t x)
+{
+    uint32_t at = (rs_at + 1) & (RS_LINE - 1);
+    rs_at = at;
+    rs_line[at] = (int16_t)x;
+    rs_line[at + RS_LINE] = (int16_t)x;
+    if (--rs_next) {
         return;
     }
-    *WORK_MODE = nxdn_saved_wm;
-    NXDN_FM_BW = nxdn_saved_bw;
-    NXDN_FM_DEV = nxdn_saved_dev;
-    p25_phy_work_mode = nxdn_saved_phy_wm;
-    active = false;
-}
-
-static void af_copy(int16_t *out, const volatile uint8_t *src, int n)
-{
-    for (int i = 0; i < n; i++) {
-        out[i] = (int16_t)((src[2 * i] << 8) | src[2 * i + 1]);
+    const int16_t *h = RS_TAPS[rs_phase];
+    const int16_t *l = &rs_line[at + RS_LINE];
+    int32_t acc = 1 << 14;
+    for (int j = 0; j < RS_T; j += 4) { // 4 at a time: the loop's own instructions were half its time
+        acc += h[j] * l[-j] + h[j + 1] * l[-j - 1] + h[j + 2] * l[-j - 2] + h[j + 3] * l[-j - 3];
+    }
+    put(rg, w, acc >> 15);
+    if (rs_phase == 0) {
+        rs_phase = 4;
+        rs_next = 4;
+    } else {
+        rs_phase--;
+        rs_next = 5;
     }
 }
 
-bool afrec_half_switched(void)
+// the modem's half at src, samples from .. to into the ring
+static void RAM_CODE take(const volatile uint8_t *src, int from, int to)
 {
-    return (NXDN_FM_ADDR_SW & 3) != nxdn_last_sw;
+    int16_t *rg = ring;
+    uint32_t w = ring_w;
+    if (rate == AFREC_19K2) {
+        int32_t f = first;
+        for (int i = from; i < to; i++) {
+            int32_t hi = (int8_t)src[2 * i];
+            if (f == NONE) {
+                f = hi;
+                continue;
+            }
+            put(rg, &w, (f + hi) << 7);
+            f = NONE;
+        }
+        first = f;
+    } else if (rate == AFREC_8K) {
+        for (int i = from; i < to; i++) {
+            rs_in(rg, &w, (int16_t)((src[2 * i] << 8) | src[2 * i + 1]));
+        }
+    } else {
+        for (int i = from; i < to; i++) {
+            put(rg, &w, (int16_t)((src[2 * i] << 8) | src[2 * i + 1]));
+        }
+    }
+    ring_w = w;
+    in_n += (uint32_t)(to - from);
+    afrec_stats[5] += (uint32_t)(to - from);
 }
 
-// The recording since the last call (16 bit big endian in the modem's RAM, two halves of 256 samples, FM_ADDR_SW
-// naming the finished one) into out: the samples (0: none yet). A half finished: what of it was not read early (256, or
-// its second 128); the half being written, EARLY_US after its start was seen: its first 128 (the modem writes it in
-// order: checked, afrec_early_mismatch), so a receiver gets its samples 16 ms sooner. More than one change of
-// FM_ADDR_SW cannot be seen: a late reader loses whole halves, told by the caller's clock. *half_end: out ends a half.
+void RAM_CODE afrec_tick(void)
+{
+    if (!rec_on || !ring) {
+        return;
+    }
+    uint32_t t0 = systime_get_us();
+    uint32_t sw = NXDN_FM_ADDR_SW & 3;
+    if (sw != seen_sw) { // a half finished: the rest of it
+        if (changes >= 2) {
+            if ((t0 - seen_us) > (HALF_US + HALF_US / 2)) {
+                afrec_stats[2]++; // a change missed: the half seen is not the one taken in parts
+            } else {
+                take(NXDN_AF_RAM + ((sw == 2) ? 512 : 0), pos, 256);
+                halves_done++;
+                afrec_stats[0]++;
+            }
+        }
+        seen_sw = sw;
+        seen_us = t0;
+        pos = 0;
+        if (changes < 2) {
+            changes++;
+        }
+    } else if (changes >= 2) { // the half being written: the samples written MARGIN_US before
+        uint32_t since = t0 - seen_us;
+        if (since > MARGIN_US) {
+            int avail = (int)(((since - MARGIN_US) * 1000u) / SAMPLE_NS);
+            avail = (avail > 256) ? 256 : avail;
+            if (avail > pos) {
+                take(NXDN_AF_RAM + ((sw == 2) ? 0 : 512), pos, avail);
+                pos = avail;
+            }
+        }
+    }
+    uint32_t took = systime_get_us() - t0;
+    afrec_stats[4] += took;
+    if (took > afrec_stats[3]) {
+        afrec_stats[3] = took;
+    }
+}
+
 int afrec_read(int16_t out[256], bool *half_end)
 {
     *half_end = false;
@@ -317,75 +445,81 @@ int afrec_read(int16_t out[256], bool *half_end)
         NXDN_FM_BW = nxdn_bw;
         afrec_rewrites++;
     }
+    int16_t *rg = ring;
+    if (!rg) {
+        return 0;
+    }
+    uint32_t r = ring_r;
+    uint32_t n = ring_w - r;
+    n = (n > 256) ? 256 : n;
+    for (uint32_t i = 0; i < n; i++) {
+        out[i] = rg[(r + i) & (ring_n - 1)];
+    }
+    ring_r = r + n;
+    if (n && (halves_read != halves_done)) {
+        halves_read++;
+        *half_end = true;
+    }
+    return (int)n;
+}
+
+bool afrec_edge(uint32_t *us, uint64_t *in_end)
+{
+    if (!rec_on || !ring || (changes < 2)) {
+        return false;
+    }
+    uint32_t psr = irq_save();
     uint32_t sw = NXDN_FM_ADDR_SW & 3;
-    uint32_t now = systime_get_us();
-    if (sw == nxdn_last_sw) { // the half being written (the other one): its first quarter once it is there
-        uint32_t since = now - sw_seen_us;
-        if (read_parts) { // the samples written 2 ms before now (the modem writes in order)
-            if ((sw_changes < 2) || early_skip || (since < PARTS_LATE_US)) {
-                return 0;
-            }
-            if (since >= LATE_US) {
-                early_skip = true;
-                afrec_early_late++;
-                return 0;
-            }
-            int avail = (int)((since - PARTS_LATE_US) / 125);
-            avail = (avail > 256) ? 256 : avail;
-            if ((avail - parts_n) < PARTS_MIN) {
-                return 0;
-            }
-            int got = avail - parts_n;
-            af_copy(out, NXDN_AF_RAM + ((sw == 2) ? 0 : 512) + 2 * parts_n, got);
-            parts_n = avail;
-            return got;
-        }
-        if ((sw_changes < 2) || early_done || early_skip || !afrec_early || (since < EARLY_US)) {
-            return 0;
-        }
-        if (since >= LATE_US) {
-            early_skip = true; // not this half: it comes whole once finished
-            afrec_early_late++;
-            return 0;
-        }
-        early_done = true;
-        af_copy(out, NXDN_AF_RAM + ((sw == 2) ? 0 : 512), 128);
-#ifdef OPENDMR_DEBUG_MODEM
-        memcpy(early_copy, out, sizeof(early_copy));
-#endif
-        return 128;
+    bool fresh = (sw == seen_sw); // the tick has seen the last switch: its count is the half being written's start
+    uint64_t end = in_n - (uint32_t)pos + 256u;
+    irq_restore(psr);
+    if (!fresh) {
+        return false;
     }
-    // a half finished: the rest of it
-    const volatile uint8_t *src = NXDN_AF_RAM + ((sw == 2) ? 512 : 0);
-    int n = 256;
-    if (parts_n) { // read in parts: the rest of it
-        af_copy(out, src + 2 * parts_n, 256 - parts_n);
-        n = 256 - parts_n;
-    } else if (early_done) {
-#ifdef OPENDMR_DEBUG_MODEM
-        int16_t check[128];
-        af_copy(check, src, 128);
-        afrec_early_checks++;
-        if (memcmp(check, early_copy, sizeof(check))) {
-            afrec_early_mismatch++;
+    uint32_t t0 = systime_get_us();
+    while ((NXDN_FM_ADDR_SW & 3) == sw) {
+        if ((systime_get_us() - t0) > 1500u) {
+            return false;
         }
-#endif
-        af_copy(out, src + 256, 128);
-        n = 128;
-    } else {
-        af_copy(out, src, 256);
     }
-    *half_end = true;
-    nxdn_last_sw = sw;
-    sw_seen_us = now;
-    afrec_half_us = now;
-    if (sw_changes < 2) {
-        sw_changes++;
+    *us = systime_get_us();
+    *in_end = end;
+    return true;
+}
+
+uint32_t afrec_edge_due_us(void)
+{
+    return seen_us + HALF_US;
+}
+
+int64_t afrec_in_q4(int64_t out_q4)
+{
+    // the output sample's end in the input's samples: as the modem's half ends with its last sample's end
+    switch (rate) {
+    case AFREC_19K2: // a pair's second
+        return 2 * out_q4 + 16;
+    case AFREC_8K: // the resampler's output m at input 24 m / 5, its delay (5 x 56 - 1) / 10 = 27.9 samples
+        return (out_q4 * 24) / 5 - (279 * 16) / 10 + 16;
+    default:
+        return out_q4 + 16;
     }
-    early_done = false;
-    parts_n = 0;
-    early_skip = false;
-    return n;
+}
+
+void afrec_stop(void)
+{
+    if (!active) {
+        return;
+    }
+    uint32_t psr = irq_save();
+    rec_on = false;
+    ring = NULL;
+    irq_restore(psr);
+    AFREC_RATE_REG = saved_rate;
+    *WORK_MODE = nxdn_saved_wm;
+    NXDN_FM_BW = nxdn_saved_bw;
+    NXDN_FM_DEV = nxdn_saved_dev;
+    p25_phy_work_mode = nxdn_saved_phy_wm;
+    active = false;
 }
 
 void p25_phy_stop(void)

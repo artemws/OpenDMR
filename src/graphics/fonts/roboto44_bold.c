@@ -1335,4 +1335,4 @@ static const font_glyph_t glyphs[] FLASH_CONST = {
 	{ 25, 18, 0, 23, 25, 29219 }, // ~
 };
 
-const font_t font_roboto44_bold FLASH_CONST = { 52, 41, 0x0020, 95, glyphs, bitmap };
+const font_t font_roboto44_bold FLASH_CONST = { 52, 41, 0x0020, 95, glyphs, bitmap, 0 };

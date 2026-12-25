@@ -537,7 +537,7 @@ static const char *caller_text(uint32_t source)
 
 // An LC of the call (the engine's, or the software receiver's): a voice call's caller and destination to the last
 // heard list and the UI, a talker alias block, a GPS position
-static void take_lc(const volatile uint8_t *lc, uint8_t timeslot)
+static void take_lc(const volatile uint8_t *lc, uint8_t timeslot, uint8_t cc)
 {
     if ((lc[0] == FLCO_GROUP) || (lc[0] == FLCO_PRIVATE)) {
         uint32_t source = ((uint32_t)lc[6] << 16) | ((uint32_t)lc[7] << 8) | lc[8];
@@ -553,6 +553,7 @@ static void take_lc(const volatile uint8_t *lc, uint8_t timeslot)
             call.source = source;
             call.tg_or_pc = tg_or_pc;
             call.timeslot = timeslot;
+            call.cc = cc;
             call_shown = true;
             // shown: the engine's QSO timeout sets it back to the default screen at the end of the call (the
             // main firmware's UI sets it when it draws the caller)
@@ -577,16 +578,16 @@ static void take_lc(const volatile uint8_t *lc, uint8_t timeslot)
 }
 
 // the software receiver's: an LC of the call shown again (every embedded LC) changes nothing
-void dmr_lc_heard(const uint8_t lc[9], uint8_t timeslot)
+void dmr_lc_heard(const uint8_t lc[9], uint8_t timeslot, uint8_t cc)
 {
     if (call_shown && ((lc[0] == FLCO_GROUP) || (lc[0] == FLCO_PRIVATE))) {
         uint32_t source = ((uint32_t)lc[6] << 16) | ((uint32_t)lc[7] << 8) | lc[8];
         uint32_t tg_or_pc = ((uint32_t)lc[0] << 24) | ((uint32_t)lc[3] << 16) | ((uint32_t)lc[4] << 8) | lc[5];
-        if ((source == call.source) && (tg_or_pc == call.tg_or_pc) && (timeslot == call.timeslot)) {
+        if ((source == call.source) && (tg_or_pc == call.tg_or_pc) && (timeslot == call.timeslot) && (cc == call.cc)) {
             return;
         }
     }
-    take_lc(lc, timeslot);
+    take_lc(lc, timeslot, cc);
 }
 
 // A position a data packet carried (an LRRP report, dmr_soft.c), taken as a text message is: to us, or to a talk group
@@ -711,7 +712,9 @@ void dmr_after_tick(void)
         if (HRC7000GetReceivedTgOrPcId() == 0) {
             // nothing
         } else {
-            take_lc(lc, (uint8_t)((dmrMonitorCapturedTS != -1) ? dmrMonitorCapturedTS : trxGetDMRTimeSlot()));
+            // the chip's colour code: the one it locked on with the CC filter off (hr_c7000.c)
+            take_lc(lc, (uint8_t)((dmrMonitorCapturedTS != -1) ? dmrMonitorCapturedTS : trxGetDMRTimeSlot()),
+                    (uint8_t)trxGetDMRColourCode());
         }
     }
     if (uiDataGlobal.displayQSOState != qso_state) {

@@ -39,6 +39,12 @@
  * Sending: on the channel's mode (DMR in the options' format, from our ID; M17 from the callsign), a record in the
  * outbox SMS_SENDING, then SMS_SENT once on the air, SMS_DELIVERED when the acknowledgement asked for came back
  * (within ACK_WAIT_MS), SMS_FAILED when it couldn't be sent (no repeater).
+ *
+ * APRS (#663, APRS 1.0.1 chapter 14): on an FM channel whose APRS configuration beacons there (aprs.h), from the
+ * radio's name and the configuration's SSID, with an id ("{12"): sent again every APRS_RETRY_MS until the addressee
+ * acknowledges it ("ack12": SMS_DELIVERED; "rej12": SMS_FAILED), APRS_TRIES times at most (then SMS_SENT, or
+ * SMS_FAILED when none went out: the channel busy each time). A new message ends the retries of the last one. A
+ * message to us with an id is acknowledged, its resends too (only stored once: REPEAT_MS).
  */
 
 #include <stdio.h>
@@ -56,6 +62,7 @@
 #include "dmr_sms.h"
 #include "extra_options.h"
 #include "m17_radio.h"
+#include "aprs.h"
 #include "sms.h"
 #include "ui.h"
 #include "sound.h"
@@ -68,6 +75,10 @@
                           // blocks of one sent right after its last data (0 of 3 through; 0.7 s and 1.5 s: all)
 #define REPEAT_MS   120000
 #define ECHO_MS     30000 // our own message heard back (a repeater repeating it) this long after sending it
+#define APRS_RETRY_MS 30000 // APRS: a message sent again after this long without its acknowledgement ...
+#define APRS_TRIES    5     // ... this many times in all
+#define APRS_TAKE_MS  10000 // ... each try given to the radio task within this long (a beacon with it), else skipped
+#define APRS_ACK_SEND_MS 10000 // our APRS acknowledgement tried this long (a frame of ours with the radio task)
 
 _Static_assert(sizeof(sms_t) == SMS_RECORD, "a record is SMS_RECORD octets");
 _Static_assert(SMS_OUTBOX_AT + (SMS_BOX * SMS_RECORD) <= SMS_FLASH_BASE + SMS_FLASH_SIZE, "the boxes fit");
@@ -281,8 +292,10 @@ bool sms_preset(int index, char *out, int size)
 typedef struct {
     uint8_t mode;
     bool group;
+    bool rejected;   // APRS: a rejection (r.ack: an acknowledgement)
     uint32_t src, dst;
     char peer[24];
+    char aprs_id[APRS_MESSAGE_ID_MAX]; // APRS: the message's id ("": none)
     dmr_sms_rx_t r;
 } rx_t;
 
@@ -328,6 +341,24 @@ void sms_m17_text(const char *src, const char *dst, const char *text)
     rx_in++;
 }
 
+void sms_aprs_message(const aprs_message_t *m)
+{
+    if ((rx_in - rx_out) >= RX_QUEUE) {
+        sms_stats[1]++;
+        return;
+    }
+    rx_t *q = &rx_queue[rx_in % RX_QUEUE];
+    memset(q, 0, sizeof(*q));
+    q->mode = SMS_MODE_APRS;
+    q->r.ack = (m->kind == APRS_MESSAGE_ACK);
+    q->rejected = (m->kind == APRS_MESSAGE_REJ);
+    q->r.ack_requested = (m->kind == APRS_MESSAGE_TEXT) && (m->id[0] != 0);
+    strncpy(q->peer, m->from, sizeof(q->peer) - 1);
+    memcpy(q->aprs_id, m->id, sizeof(q->aprs_id)); // both APRS_MESSAGE_ID_MAX, NUL terminated
+    strncpy(q->r.text, m->text, sizeof(q->r.text) - 1);
+    rx_in++;
+}
+
 /* ---- sending ---- */
 
 static struct {
@@ -339,7 +370,16 @@ static struct {
     uint32_t dst;
     uint8_t tms_seq;
     TickType_t since;
+    // APRS: the message kept for its resends
+    char call[APRS_CALL_MAX];
+    char id[APRS_MESSAGE_ID_MAX];
+    char text[APRS_MESSAGE_TEXT_MAX];
+    radio_request_t request; // the try with the radio task, 0: none
+    int tries;               // tries done (sent or not)
+    bool aired;              // one of them went out
+    TickType_t due;          // the next try
 } out;
+static uint8_t aprs_id_next; // 1 .. 99, 0: not started yet
 static uint32_t hash(const char *s);
 static uint32_t sent_hash;   // the last message we sent: its text's hash, when
 static TickType_t sent_time;
@@ -349,8 +389,11 @@ static dmr_data_tx_t tx; // the bursts being sent (off the callers' stacks)
 
 static struct {
     bool pending;
+    uint8_t mode;
     uint32_t dst;
     uint8_t seq;
+    char call[APRS_CALL_MAX];  // APRS: to whom, the id acknowledged
+    char id[APRS_MESSAGE_ID_MAX];
     TickType_t since;
 } ack;
 
@@ -369,13 +412,60 @@ int sms_sending_state(void)
     return sending_state;
 }
 
-bool sms_send(uint32_t dst, bool group, const char *m17_dst, const char *text)
+int sms_channel_mode(void)
 {
-    (void)m17_dst;
     codeplug_channel_t channel;
-    int units = dmr_sms_units(text);
-    if (out.active || (units == 0) || (units > SMS_CHARS) || !radio_get_channel(&channel) ||
+
+    if (!radio_get_channel(&channel)) {
+        return -1;
+    }
+    if (channel.mode == CODEPLUG_MODE_DMR) {
+        return SMS_MODE_DMR;
+    }
+    if (channel.mode == CODEPLUG_MODE_M17) {
+        return SMS_MODE_M17;
+    }
+    return aprs_message_channel() ? SMS_MODE_APRS : -1;
+}
+
+int sms_units(int mode, const char *text)
+{
+    return (mode == SMS_MODE_APRS) ? (int)strlen(text) : dmr_sms_units(text);
+}
+
+int sms_units_max(int mode)
+{
+    return (mode == SMS_MODE_APRS) ? SMS_APRS_OCTETS : SMS_CHARS;
+}
+
+static void finish(uint8_t status);
+
+// APRS: the message's next try to the radio task; false: not taken now
+static bool aprs_try(void)
+{
+    out.request = aprs_send_message(out.call, out.text, out.id);
+    return out.request != 0;
+}
+
+bool sms_send(uint32_t dst, bool group, const char *call, const char *text)
+{
+    codeplug_channel_t channel;
+    int mode = sms_channel_mode();
+    int units = sms_units(mode, text);
+
+    if ((mode < 0) || (units == 0) || (units > sms_units_max(mode)) || !radio_get_channel(&channel) ||
         (radio_tx_check() != RADIO_TX_OK)) { // the PTT's checks (Rx Only, the band)
+        return false;
+    }
+    // APRS: a message still being sent again ends here (as sent), unless one of its tries is with the radio task
+    if (out.active && (out.mode == SMS_MODE_APRS) && (out.request == 0) && (mode == SMS_MODE_APRS)) {
+        out.active = false;
+        sending_state = out.aired ? SMS_SENT : SMS_FAILED;
+        if (out.slot >= 0) {
+            set_status(out.slot, (uint8_t)sending_state);
+        }
+    }
+    if (out.active) {
         return false;
     }
     static sms_t m;
@@ -401,8 +491,36 @@ bool sms_send(uint32_t dst, bool group, const char *m17_dst, const char *text)
         out.want_ack = want_ack;
         out.tms_seq = seq;
         out.dst = dst;
+    } else if (mode == SMS_MODE_APRS) {
+        size_t n = call ? strlen(call) : 0;
+
+        if ((n == 0) || (n >= sizeof(out.call))) {
+            return false;
+        }
+        for (size_t i = 0; i <= n; i++) { // callsigns go upper case
+            char c = call[i];
+
+            out.call[i] = ((c >= 'a') && (c <= 'z')) ? (char)(c - 'a' + 'A') : c;
+        }
+        if (aprs_id_next == 0) { // not the same ids after each start
+            aprs_id_next = (uint8_t)((next_seq + xTaskGetTickCount()) % 99U + 1U);
+        }
+        snprintf(out.id, sizeof(out.id), "%u", (unsigned)aprs_id_next);
+        snprintf(out.text, sizeof(out.text), "%s", text);
+        out.tries = 0;
+        out.aired = false;
+        // with the radio task now, or a beacon is: tried again (sms_tick())
+        if (!aprs_try() && !aprs_is_sending()) {
+            return false;
+        }
+        m.mode = SMS_MODE_APRS;
+        m.tms_seq = aprs_id_next;
+        strncpy(m.peer, out.call, sizeof(m.peer) - 1);
+        aprs_id_next = (uint8_t)((aprs_id_next % 99U) + 1U);
+        out.want_ack = true;
+        out.due = xTaskGetTickCount();
     } else if (channel.mode == CODEPLUG_MODE_M17) {
-        const char *to = m17_dst ? m17_dst : "";
+        const char *to = call ? call : "";
         if (!m17_radio_send_sms(to, text)) {
             return false;
         }
@@ -428,6 +546,7 @@ bool sms_send(uint32_t dst, bool group, const char *m17_dst, const char *text)
 
 static void finish(uint8_t status)
 {
+    out.request = 0;
     static const text_id_t shown[] = {TEXT_SMS_SENDING, TEXT_SMS_SENT, TEXT_SMS_DELIVERED, TEXT_SMS_FAILED};
     out.active = false;
     sending_state = status;
@@ -455,9 +574,44 @@ static uint32_t hash(const char *s)
 
 sms_t sms_last_received;
 
+// APRS: the message's tries (out.due: the next; out.request: one with the radio task)
+static void aprs_tick_out(TickType_t now)
+{
+    if (out.request != 0) {
+        radio_result_t r = radio_result(out.request);
+
+        if (r == RADIO_PENDING) {
+            return;
+        }
+        out.request = 0;
+        out.tries++;
+        out.aired = out.aired || (r == RADIO_SENT);
+        out.due = now + pdMS_TO_TICKS(APRS_RETRY_MS);
+        return;
+    }
+    if ((int32_t)(now - out.due) < 0) {
+        return;
+    }
+    if (out.tries >= APRS_TRIES) { // the last one's acknowledgement not come
+        finish(out.aired ? SMS_SENT : SMS_FAILED);
+        return;
+    }
+    if (!aprs_try() && ((now - out.due) > pdMS_TO_TICKS(APRS_TAKE_MS))) {
+        out.tries++; // not taken (a beacon, the PTT, another channel): skipped
+        out.due = now + pdMS_TO_TICKS(APRS_RETRY_MS);
+    }
+}
+
 static void received(rx_t *q)
 {
     TickType_t now = xTaskGetTickCount();
+    if ((q->mode == SMS_MODE_APRS) && (q->r.ack || q->rejected)) { // of our message being sent?
+        sms_stats[4]++;
+        if (out.active && (out.mode == SMS_MODE_APRS) && !strcmp(q->peer, out.call) && !strcmp(q->aprs_id, out.id)) {
+            finish(q->rejected ? SMS_FAILED : SMS_DELIVERED);
+        }
+        return;
+    }
     if (q->r.ack) { // an acknowledgement of ours
         sms_stats[4]++;
         if (out.active && out.want_ack && (q->r.seq == out.tms_seq) && (q->src == out.dst)) {
@@ -471,12 +625,15 @@ static void received(rx_t *q)
     }
     if (q->r.ack_requested && !q->group) { // acknowledged even when a repeat
         ack.pending = true;
+        ack.mode = q->mode;
         ack.dst = q->src;
         ack.seq = q->r.seq;
+        snprintf(ack.call, sizeof(ack.call), "%s", q->peer);
+        snprintf(ack.id, sizeof(ack.id), "%s", q->aprs_id);
         ack.since = now;
     }
-    // M17 has no ID (src 0): its callsign's hash in its place, so another station's same text is not a repeat
-    uint32_t who = (q->mode == SMS_MODE_M17) ? hash(q->peer) : q->src;
+    // M17, APRS have no ID (src 0): the callsign's hash in its place, so another station's same text is not a repeat
+    uint32_t who = (q->mode != SMS_MODE_DMR) ? hash(q->peer) : q->src;
     uint32_t h = hash(q->r.text) ^ who;
     if ((h == last_hash) && (who == last_src) && ((now - last_time) < pdMS_TO_TICKS(REPEAT_MS))) {
         sms_stats[2]++;
@@ -500,7 +657,7 @@ static void received(rx_t *q)
     if (store(SMS_INBOX, m) >= 0) {
         sms_stats[0]++;
         char who[UI_NOTICE_TEXT_MAX + 1];
-        if (m->mode == SMS_MODE_M17) {
+        if (m->mode != SMS_MODE_DMR) {
             strncpy(who, m->peer, sizeof(who) - 1);
             who[sizeof(who) - 1] = 0;
         } else {
@@ -523,15 +680,32 @@ void sms_tick(void)
         rx_out++;
     }
     TickType_t now = xTaskGetTickCount();
-    if (ack.pending && !dmr_data_busy() && ((now - ack.since) >= pdMS_TO_TICKS(ACK_DELAY_MS)) &&
-        (radio_tx_check() == RADIO_TX_OK)) { // else dropped below when its time is up
+    if (ack.pending && (ack.mode == SMS_MODE_APRS)) {
+        if ((now - ack.since) >= pdMS_TO_TICKS(ACK_DELAY_MS)) {
+            char t[3 + APRS_MESSAGE_ID_MAX];
+
+            snprintf(t, sizeof(t), "ack%s", ack.id);
+            if (aprs_send_message(ack.call, t, "") != 0) {
+                sms_stats[3]++;
+                ack.pending = false;
+            }
+        }
+        if (ack.pending && ((now - ack.since) > pdMS_TO_TICKS(ACK_DELAY_MS + APRS_ACK_SEND_MS))) {
+            ack.pending = false;
+        }
+    } else if (ack.pending && !dmr_data_busy() && ((now - ack.since) >= pdMS_TO_TICKS(ACK_DELAY_MS)) &&
+               (radio_tx_check() == RADIO_TX_OK)) { // else dropped below when its time is up
         if (dmr_sms_build_ack(&tx, trxDMRID, ack.dst, ack.seq) && dmr_data_send(&tx)) {
             sms_stats[3]++;
             ack.pending = false;
         }
     }
-    if (ack.pending && ((now - ack.since) > pdMS_TO_TICKS(ACK_DELAY_MS + ACK_SEND_MS))) {
+    if (ack.pending && (ack.mode != SMS_MODE_APRS) && ((now - ack.since) > pdMS_TO_TICKS(ACK_DELAY_MS + ACK_SEND_MS))) {
         ack.pending = false;
+    }
+    if (out.active && (out.mode == SMS_MODE_APRS)) {
+        aprs_tick_out(now);
+        return;
     }
     bool busy = (out.mode == SMS_MODE_M17) ? m17_radio_sms_busy() : dmr_data_busy();
     bool failed = (out.mode == SMS_MODE_M17) ? m17_radio_sms_failed() : dmr_data_failed();

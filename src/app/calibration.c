@@ -73,7 +73,7 @@ static bool handle(const ui_event_t *ev)
 {
     int32_t *state = ui_state();
     int top = top_row();
-    int last = cal.valid ? (ROW_COUNT - LIST_VIEW_ROWS) : 0;
+    int last = cal.valid ? (ROW_COUNT - list_view_rows_shown()) : 0;
 
     if (((ev->type == UI_EVENT_KEY_PRESS) || (ev->type == UI_EVENT_KEY_REPEAT)) &&
         ((ev->key == UI_KEY_UP) || (ev->key == UI_KEY_DOWN))) {
@@ -147,14 +147,14 @@ static void draw(void)
     if (!cal.valid) {
         list_view_draw_text(text(TEXT_FACTORY_TABLE), text(TEXT_N_A), THEME_COLOUR_TEXT_LABEL);
     } else {
-        for (int row = 0; row < LIST_VIEW_ROWS; row++) {
+        for (int row = 0; row < list_view_rows_shown(); row++) {
             char name[24];
             char value[32];
             list_view_row_t data = {.icon = ICONS_COUNT, .name = name, .value = value};
 
             row_text(top + row, name, sizeof(name), value, sizeof(value));
             data.dimmed = ((top + row) >= ROWS_HEADER) && (((top + row - ROWS_HEADER) % ROWS_PER_BAND) == 0);
-            list_view_draw_row(row, &data);
+            list_view_draw_row_shown(row, &data);
         }
     }
     bars_draw_keys(NULL, text(TEXT_UI_BACK));

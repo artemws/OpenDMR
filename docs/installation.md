@@ -30,6 +30,7 @@
 |---|---|
 | `opendmr.bin` | 固件 |
 | `opendmr_BFUV32.bin` | 同一个固件，带原厂升级模式的文件头（只在 [7](#7-恢复原厂固件) 之类的特殊情况用） |
+| `opendmr_data.bin` | 固件数据：声码器和带重音的字母，写在数据 Flash 的 0x200000，和 `opendmr.bin` 一起写 |
 | `tools/backup/dm32_dump.py`、`tools/backup/dumper/dumper.bin` | 备份 / 写入工具（走芯片的引导程序） |
 | `tools/fonts/ttf/RobotoCondensed-VF.ttf` | 上面这个工具在电台屏幕上显示文字用的字体 |
 | `tools/debug/fw_update.py`、`tools/debug/updater/updater.bin` | 平时升级用（电台跑着 OpenDMR 时） |
@@ -120,6 +121,14 @@ py -u tools\backup\dm32_dump.py COM6 program opendmr.bin --write --start 0xC000
 
 （`0xC000` 以下是引导程序，不会被碰。）结束时应显示 `... sectors written, all ... the same as the file`。关机。
 
+再用同样的方法（关机、运行、30 秒内开机）写固件数据：
+
+```powershell
+py -u tools\backup\dm32_dump.py COM6 data opendmr_data.bin --write --start 0x200000
+```
+
+没有固件数据时电台也能开机，但数字模式没有声音、不能发射（屏幕显示 NO VOICE DATA）。
+
 ---
 
 ## 4. 第一次开机
@@ -186,7 +195,8 @@ py -u tools\backup\dm32_dump.py COM6 program opendmr.bin --write --start 0xC000
 py tools\debug\fw_update.py opendmr.bin --port COM6
 ```
 
-只写变了的扇区（全部重写约 35 秒），电台屏幕显示进度，写完自动重启。设置和码表都保留。
+只写变了的扇区（全部重写约 65 秒），电台屏幕显示进度，写完自动重启。设置和码表都保留。同一文件夹里的
+`opendmr_data.bin`（固件数据）一起写进去。
 
 数据线速率默认自动选择（这个端口上次能用的最快速率）。数据线不稳定时可以指定一个速率，例如 `--baud 250000`；`--baud 115200` 最慢最稳。`id_db.py write`、`tools/lang/lang_tool.py` 也有同样的 `--baud`。
 
@@ -208,7 +218,9 @@ py -u tools\backup\dm32_dump.py COM6 data    backup\data-1.bin --write
 
 `--write` 只改不同的扇区。两颗都写回去以后，电台和备份时完全一样（原厂固件、码表、语音、校准）。
 
-只想换回原厂固件、保留数据 Flash 的话：按住 **PTT + SK1** 开机进原厂升级模式，用原厂 CPS 的 Firmware loader 写原厂固件。数据 Flash 里 OpenDMR 写的东西（中文字库、码表、设置）还留着，原厂固件用到的数据可能已经被覆盖：要完全恢复，还是要写回数据 Flash 的备份。
+只想换回原厂固件、保留数据 Flash 的话：按住 **PTT + SK1** 开机进原厂升级模式，用原厂 CPS 的 Firmware loader 写原厂固件。数据 Flash 里 OpenDMR 写的东西（中文字库、码表、设置、0x200000 起的固件数据）还留着，原厂固件用到的数据已经被覆盖了一部分（固件数据占用了原厂的字库和语音提示）：要完全恢复，还是要写回数据 Flash 的备份。
+
+反过来，用升级模式写 `opendmr_BFUV32.bin` 只更新程序、不更新固件数据：之后数字模式没有声音、不能发射，要再用第 6 节的 `fw_update.py` 写一次。
 
 ---
 

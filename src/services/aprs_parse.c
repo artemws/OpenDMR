@@ -273,34 +273,153 @@ static bool mic_e(aprs_packet_t *out, const uint8_t *dest, const uint8_t *p, int
     return true;
 }
 
-bool aprs_parse(const uint8_t *frame, int length, aprs_packet_t *out)
+// The information field of a UI frame (no layer 3) after its addresses: destination, source, up to 8 digipeaters,
+// the last with bit 0 set. Its offset, -1: not such a frame
+static int information(const uint8_t *frame, int length)
 {
     int a = 0;
 
-    memset(out, 0, sizeof(*out));
-    // the addresses: destination, source, up to 8 digipeaters, the last with bit 0 set
     while (true) {
         if ((a + 1) * ADDRESS > length) {
-            return false;
+            return -1;
         }
         if (frame[(a * ADDRESS) + 6] & 0x01) {
             break;
         }
         if (++a >= 10) {
-            return false;
+            return -1;
         }
     }
     if (a < 1) {
-        return false;
+        return -1;
     }
     int i = (a + 1) * ADDRESS;
 
-    if ((i + 3 > length) || (frame[i] != 0x03) || (frame[i + 1] != 0xF0)) { // a UI frame, no layer 3
+    if ((i + 3 > length) || (frame[i] != 0x03) || (frame[i + 1] != 0xF0)) {
+        return -1;
+    }
+    return i + 2;
+}
+
+static bool is_alnum(uint8_t c)
+{
+    return is_digit(c) || ((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z'));
+}
+
+// An id: all of p (n octets), 1 to 5 letters / digits; false: not one
+static bool message_id(const uint8_t *p, int n, char out[APRS_MESSAGE_ID_MAX])
+{
+    int k = 0;
+
+    if ((n < 1) || (n > (APRS_MESSAGE_ID_MAX - 1))) {
+        return false;
+    }
+    for (k = 0; k < n; k++) {
+        if (!is_alnum(p[k])) {
+            return false;
+        }
+        out[k] = (char)p[k];
+    }
+    out[k] = 0;
+    return true;
+}
+
+bool aprs_parse_message(const uint8_t *frame, int length, aprs_message_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    int i = information(frame, length);
+
+    if (i < 0) {
+        return false;
+    }
+    const uint8_t *p = frame + i;
+    int n = length - i;
+
+    while ((n > 0) && ((p[n - 1] == '\r') || (p[n - 1] == '\n'))) {
+        n--;
+    }
+    if ((n < 11) || (p[0] != ':') || (p[10] != ':') || starts(p + 11, n - 11, "PARM.") ||
+        starts(p + 11, n - 11, "UNIT.") || starts(p + 11, n - 11, "EQNS.") || starts(p + 11, n - 11, "BITS.")) {
+        return false;
+    }
+    call_text(frame + ADDRESS, out->from);
+    int k = 9;
+
+    while ((k > 0) && (p[k] == ' ')) {
+        k--;
+    }
+    if (k == 0) {
+        return false;
+    }
+    memcpy(out->to, p + 1, (size_t)k);
+    out->to[k] = 0;
+    p += 11;
+    n -= 11;
+    if (starts(p, n, "ack") || starts(p, n, "rej")) {
+        out->kind = (p[0] == 'a') ? APRS_MESSAGE_ACK : APRS_MESSAGE_REJ;
+        // "ackMM", or a reply-ack's "ackMM}AA": MM
+        int m = 3;
+
+        while ((m < n) && (p[m] != '}') && (p[m] != ' ')) {
+            m++;
+        }
+        return message_id(p + 3, m - 3, out->id);
+    }
+    out->kind = APRS_MESSAGE_TEXT;
+    int t = 0;
+
+    while ((t < n) && (p[t] != '{')) {
+        t++;
+    }
+    if (t < n) { // "{MM", or a reply-ack's "{MM}AA"
+        int m = t + 1;
+
+        while ((m < n) && (p[m] != '}')) {
+            m++;
+        }
+        if (!message_id(p + t + 1, m - t - 1, out->id)) {
+            out->id[0] = 0;
+        }
+    }
+    // the text: control characters left out, cut on a whole UTF-8 character
+    int o = 0;
+
+    for (int c = 0; (c < t) && (o < (APRS_MESSAGE_TEXT_MAX - 1)); c++) {
+        if ((p[c] >= 0x20) && (p[c] != 0x7F)) {
+            out->text[o++] = (char)p[c];
+        }
+    }
+    if (o == (APRS_MESSAGE_TEXT_MAX - 1)) { // full: the last character whole or left out
+        int lead = o - 1;
+
+        while ((lead > 0) && (((uint8_t)out->text[lead] & 0xC0) == 0x80)) {
+            lead--;
+        }
+        uint8_t c = (uint8_t)out->text[lead];
+        int need = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : 4;
+
+        if ((lead + need) > o) {
+            o = lead;
+        }
+    }
+    while ((o > 0) && (out->text[o - 1] == ' ')) {
+        o--;
+    }
+    out->text[o] = 0;
+    return true;
+}
+
+bool aprs_parse(const uint8_t *frame, int length, aprs_packet_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    int i = information(frame, length);
+
+    if (i < 0) {
         return false;
     }
     call_text(frame + ADDRESS, out->call);
-    const uint8_t *p = frame + i + 2;
-    int n = length - (i + 2);
+    const uint8_t *p = frame + i;
+    int n = length - i;
 
     switch (p[0]) {
         case '!': // a position, no time

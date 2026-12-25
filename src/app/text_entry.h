@@ -39,7 +39,7 @@
 // Text: the keys 0 - 9 and * type letters by tapping (as the main firmware's keypad, io/keyboard.c): the same key
 // again within TEXT_ENTRY_TAP_MS takes the next character in place, another key or the time takes the character and
 // moves on. LEFT / RIGHT move the cursor (held: to the start / the end); with SK2 held, LEFT deletes the character
-// before the cursor and RIGHT inserts a space. Codeplug names may hold GB2312 characters (two bytes): the cursor
+// before the cursor and RIGHT inserts a space (a message: the back key deletes too, sms_screen.c). Codeplug names may hold GB2312 characters (two bytes): the cursor
 // steps over them whole.
 // Number: the digit keys add a digit at the end, LEFT deletes the last one.
 //
@@ -48,11 +48,21 @@
 
 #define TEXT_ENTRY_TAP_MS 1000
 
+// The letter sets of a text (text_entry_letter_sets()): * goes abc -> ABC -> 123 -> abc. Without them (names) the keys
+// tap "abc2ABC" and * types itself
+typedef enum {
+    TEXT_ENTRY_MIXED,
+    TEXT_ENTRY_LOWER, // abc: 0 a space first
+    TEXT_ENTRY_UPPER, // ABC: the same in capitals
+    TEXT_ENTRY_DIGITS, // 123: each key its digit, one press
+} text_entry_set_t;
+
 typedef struct {
     char *text;  // NUL terminated, up to max bytes
     uint8_t max; // bytes, without the NUL
     uint8_t pos; // the cursor, a byte index
     bool numeric;
+    uint8_t set; // text_entry_set_t
     int8_t tap_key; // the key being tapped (0 - 9, 10: *); -1: none
     int8_t tap_index;
 } text_entry_t;
@@ -60,6 +70,9 @@ typedef struct {
 void text_entry_start(text_entry_t *entry, char *text, int max, bool numeric); // the cursor at the end
 bool text_entry_handle(text_entry_t *entry, const ui_event_t *ev);             // true: it took the event (draw again)
 void text_entry_commit(text_entry_t *entry); // takes a tapped character now (leaving the row, saving)
+void text_entry_letter_sets(text_entry_t *entry);              // * switches abc / ABC / 123 (a message), abc first
+const char *text_entry_set_name(const text_entry_t *entry);    // "abc", "ABC", "123"; NULL without the sets
+bool text_entry_back(text_entry_t *entry); // the character before the cursor deleted; false: none (the back key leaves)
 // list_view_row_t.cursor for the text shown in UTF-8 (codeplug_text_name()), after prefix_bytes of the value
 int16_t text_entry_cursor(const text_entry_t *entry, int prefix_bytes);
 

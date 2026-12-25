@@ -127,20 +127,30 @@ typedef struct {
 extern p25_phy_txlog_t p25_phy_txlog[P25_PHY_TXLOG];
 extern volatile uint32_t p25_phy_txlog_n;
 
-// The software receivers (afrx.c): the modem in FM recording its AF input (8 kHz) all the time, the DMR handlers
-// standing aside; afrec_read(): the samples recorded since (0: none yet; 256 a half, or 128 its quarters: the first
-// read while the modem writes the second), *half_end: they end a half. bw: the recording's FM_BANDWIDTH; parts: the
-// half being written read as it comes instead (at least 8 samples, those written 2 ms before; the caller polling every
-// 1 ms: each sample out about 3 ms after it was recorded, not up to 32)
-#define AFREC_BW_NXDN 0x1F // the de-emphasis on (undone in software), no band-pass
-#define AFREC_BW_FLAT 0x0F // neither (M17, DMR)
-bool afrec_start(uint32_t bw, bool parts);
+// The software receivers (afrx.c): the modem in FM recording its AF input at 38.4 kHz all the time, the DMR handlers
+// standing aside, the 1 ms tick (afrec_tick()) taking the samples into the receiver's ring (afrec_ring(): n a power of
+// 2, nothing kept before it is given) at the rate asked; afrec_read(): the samples since (0: none yet), *half_end once
+// for each of the modem's halves (256 samples at 38.4 kHz, 6.67 ms). bw: the recording's FM_BANDWIDTH
+#define AFREC_BW_FLAT 0x0F // no band-pass, no de-emphasis
+enum {
+    AFREC_19K2, // the high bytes, pairs averaged (8 bit, x 128): the digital receivers
+    AFREC_8K,   // the samples whole, resampled to 8 kHz (low-pass to 3.3 kHz): audio (SSB, APRS)
+    AFREC_38K4, // the samples whole (TETRA)
+};
+bool afrec_start(uint32_t bw, uint8_t rate);
+void afrec_ring(int16_t *ring, uint32_t n);
 void afrec_stop(void);
 int afrec_read(int16_t out[256], bool *half_end);
-bool afrec_half_switched(void); // the modem has finished a half afrec_read() hasn't seen yet
-extern volatile uint32_t afrec_early;
-extern volatile uint32_t afrec_half_us; // the time the last half was seen finished (systime_get_us())
+void afrec_tick(void); // the FreeRTOS tick hook (systime.c)
+// The samples' clock: the next half's end as the tick expects it (late by up to 1 ms); afrec_edge() waits for it
+// (spinning, at most 1.5 ms): its time and the input samples (38.4 kHz) taken up to it; false: not timed (the tick
+// behind, or none came). afrec_in_q4(): an output sample's end (Q4, since the ring was given; before it negative) in input samples (Q4)
+uint32_t afrec_edge_due_us(void);
+bool afrec_edge(uint32_t *us, uint64_t *in_end);
+int64_t afrec_in_q4(int64_t out_q4);
 extern volatile uint32_t afrec_rewrites;
+// halves, samples lost (the ring full), halves lost (the tick late), the tick's max us, its us in all, samples taken
+extern volatile uint32_t afrec_stats[6];
 
 // NXDN experiments: the FM receive recording (the AF input at 8 kHz) into p25_phy_buf (p25_phy.c)
 int nxdn_af_capture(int halves, uint32_t fm_bandwidth, int work_mode);

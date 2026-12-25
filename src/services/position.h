@@ -53,6 +53,8 @@ void position_format_metres(char *out, size_t size, uint32_t metres, bool compac
 const char *position_direction(uint16_t bearing);
 void position_format_coordinates(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5, bool full);
 void position_format_short(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5);
+// Degrees, minutes and seconds: "34°36'13\"S 58°22'54\"W"
+void position_format_dms(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5);
 
 // The 6 character Maidenhead locator ("FN03hp") of a position, out: 7 bytes
 void position_locator(char *out, int32_t latitude_e5, int32_t longitude_e5);

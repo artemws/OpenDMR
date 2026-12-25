@@ -40,6 +40,7 @@
 #include "options.h"
 #include "sound.h"
 #include "extra_options.h"
+#include "tone_control.h"
 
 #define TIMEOUT_BEEP_ON 2 // the value kept for on (settings.c default)
 #define BEEP_VOLUME_ZERO     2 // divider: (2 - divider) x 3 dB, from +6 dB (0) to -24 dB (10)
@@ -51,7 +52,7 @@
 #define BEEP_RX_TALKER       0x08
 #define BEEP_RX_TALKER_BEGIN 0x10 // talker beep at the beginning too, not only at the end
 #define BEEP_CHOICES         4
-#define DMR_MIC_GAIN_MAX     20 // DM-32: GCR_ADCL, after the 20 dB analog boost (modem.c); 16 gives a normal level
+#define DMR_MIC_GAIN_MAX     20 // DM-32: the codec's mic gain (modem_digital_mic_gain()); 16 gives the usual level
 #define FM_MIC_GAIN_MAX      31 // DM-32: the FD6818 mic sensitivity (trx_set_mic_gain()), 26 the stock default
 #define VOX_THRESHOLD_MIN    1 // the VOX levels (vox.h): 1 the most sensitive; 0 (off) is only the default
 #define VOX_THRESHOLD_MAX    VOX_LEVELS
@@ -370,6 +371,54 @@ static const ui_custom_t dmr_rx_agc = {
     .change = dmr_rx_agc_change,
 };
 
+/* bass and treble of the received voice, -6 .. +6 dB in steps of 2 (tone_control.h): every mode the same, FM through
+   the CPU while one is set (#580). Heard at once (read at each block; FM's path changed by the radio task) */
+
+static void tone_format(bool treble, char *buffer, size_t size)
+{
+    int step = tone_control_step(treble);
+
+    if (step == 0) {
+        snprintf(buffer, size, "0 dB");
+    } else {
+        snprintf(buffer, size, "%+d dB", 2 * step);
+    }
+}
+
+static void bass_format(char *buffer, size_t size)
+{
+    tone_format(false, buffer, size);
+}
+
+static void treble_format(char *buffer, size_t size)
+{
+    tone_format(true, buffer, size);
+}
+
+static void bass_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    tone_control_set_step(false, tone_control_step(false) + direction);
+    settings_changed();
+}
+
+static void treble_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    tone_control_set_step(true, tone_control_step(true) + direction);
+    settings_changed();
+}
+
+static const ui_custom_t bass = {
+    .format = bass_format,
+    .change = bass_change,
+};
+
+static const ui_custom_t treble = {
+    .format = treble_format,
+    .change = treble_change,
+};
+
 /* FM transmit tones (our own): a pattern for each, the air level, the local volume; the CTCSS / DCS tail (sound.h) */
 
 static void tx_tone_format(uint8_t pattern, char *buffer, size_t size)
@@ -542,6 +591,8 @@ static const ui_item_t sound_options_items[] = {
     {TEXT_DMR_RX_AGC, ICONS_COUNT, UI_ITEM_CUSTOM, &dmr_rx_agc, NULL},
     {TEXT_APRS_DENOISE, ICONS_COUNT, UI_ITEM_CUSTOM, &aprs_denoise, NULL},
     {TEXT_APRS_SOUND, ICONS_COUNT, UI_ITEM_CUSTOM, &aprs_sound, NULL},
+    {TEXT_BASS, ICONS_COUNT, UI_ITEM_CUSTOM, &bass, NULL},
+    {TEXT_TREBLE, ICONS_COUNT, UI_ITEM_CUSTOM, &treble, NULL},
 };
 
 const ui_list_t sound_options = {

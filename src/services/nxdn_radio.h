@@ -33,7 +33,7 @@
 #include <stdint.h>
 
 // The NXDN48 and NXDN96 receiver (nxdn/README.md): the HR_C7000's FM recording (its AF input, the FD6818's
-// discriminator with the DMR settings) read every 32 ms, demodulated and decoded in software (nxdn_core.c), the
+// discriminator with the DMR settings, resampled to 8 kHz) read every 1 ms, demodulated and decoded in software (nxdn_core.c), the
 // voice through our AMBE+2 vocoder to the prompt path (the baseband stays in FM). Started by radio.c on an NXDN
 // channel, once the RF and the modem are set up as for DMR. Transmit (NXDN48): the mic through our AMBE+2 encoder,
 // the symbols through the P25 physical layer's transmit (nxdn_radio.c).

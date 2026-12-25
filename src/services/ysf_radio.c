@@ -29,8 +29,9 @@
 /*
  * OpenDMR, service: the YSF (System Fusion) receiver and transmitter (ysf_radio.h, ysf/README.md).
  *
- * As M17's and P25's (m17_radio.c, p25_radio.c): the modem records its AF input (the FD6818's discriminator, 8 kHz,
- * no de-emphasis) in halves of 256 samples; the software receivers' task (afrx.c) gives each half to p25_demod.c set
+ * As P25's (p25_radio.c): the modem records its AF input (the FD6818's discriminator, no de-emphasis) at 38.4 kHz,
+ * the 1 ms tick takes it at 19.2 kHz (p25_phy.c AFREC_19K2); the software receivers' task (afrx.c) gives those
+ * every 1 ms to p25_demod.c set
  * up with YSF's 20-symbol sync (C4FM, 4800 symbols/s, root raised cosine 0.2: P25's receive filter is YSF's), whose
  * dibits go into ysf_core.c (frames, FICH, DCH, voice). Each V/D mode 2 or 1 frame's five AMBE+2 frames go through
  * our vocoder into the playback's queue of 20 ms frames (voice_play.c, the prompt FIFO); a VW (Voice FR) frame's five
@@ -903,9 +904,15 @@ static void end_call(void)
     }
 }
 
+// the recording's samples until the task reads them (p25_phy.c afrec_ring(): the 1 ms tick writes)
+#define REC_RING 1024
+static int16_t rec_ring[REC_RING] OVERLAY_BSS;
+
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT, // no band-pass, no de-emphasis (the RRC is ours)
-    .read_parts = true,
+    .rate = AFREC_19K2, // the recording at 19.2 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .overlay = OVERLAY_AMBE,
     .play = &play_cfg,
     .rx_init = rx_init,
@@ -1132,6 +1139,9 @@ static void hotspot_transmit(void)
 
 static const afrx_ops_t hotspot_ops = {
     .bw = AFREC_BW_FLAT,
+    .rate = AFREC_19K2, // the recording at 19.2 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .overlay = OVERLAY_AMBE,
     .rx_init = hotspot_rx_init,
     .samples = samples,

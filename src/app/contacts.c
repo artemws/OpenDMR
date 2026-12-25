@@ -30,7 +30,7 @@
  * OpenDMR, screens: the contacts (menuContactList.c, menuContactDetails.c, the contacts menu of
  * menuSystem.c, docs/ui-design.md 5.6).
  *
- * The contacts menu: DMR contacts, FM DTMF contacts, new contact. The contact list shows one call type at a time
+ * The contacts menu: DMR contacts, FM DTMF contacts, new contact, the TG lists (group_lists.c). The contact list shows one call type at a time
  * (# changes it: group, private, all call) or the DTMF contacts; the left key opens the actions of the selected one
  * (select for transmit, edit, delete), or, in the quick list, selects it for transmit at once. Deleting asks first, and
  * refuses a talk group used by an RX group list. The details edit a contact in place in the rows: the name (tapping
@@ -51,6 +51,7 @@
 #include "tx_screen.h"
 #include "quick_keys.h"
 #include "sound.h"
+#include "group_lists.h"
 #include "contacts.h"
 
 #define RESULT_MS        2000 // menuContactListTimeout, menuContactDetailsTimeout
@@ -215,13 +216,15 @@ static void list_draw_show(void)
     if (count == 0) {
         list_view_row_t row = {.icon = ICONS_COUNT, .name = text(TEXT_LIST_EMPTY), .dimmed = true};
 
-        list_view_draw_row(0, &row);
+        list_view_draw_row_shown(0, &row);
         return;
     }
 
     // Read into the selected contact's buffers, read again from the selection when it is used
-    for (int row = 0; row < LIST_VIEW_ROWS; row++) {
-        int index = list_row_index(row, selected, count);
+    int32_t rows = list_view_rows_shown();
+
+    for (int row = 0; row < rows; row++) {
+        int index = list_row_index_n(row, selected, count, rows);
         char name[NAME_SIZE];
 
         if (index < 0) {
@@ -234,7 +237,7 @@ static void list_draw_show(void)
 
         list_view_row_t data = {.icon = ICONS_COUNT, .name = name, .selected = (index == selected)};
 
-        list_view_draw_row(row, &data);
+        list_view_draw_row_shown(row, &data);
     }
 }
 
@@ -605,6 +608,7 @@ static const ui_item_t contacts_items[] = {
     {TEXT_DMR_CONTACTS, ICONS_CONTACT, UI_ITEM_SCREEN, &contact_list_screen, (void *)&dmr_list},
     {TEXT_DTMF_CONTACT_LIST, ICONS_KEYPAD, UI_ITEM_SCREEN, &contact_list_screen, (void *)&dtmf_list},
     {TEXT_NEW_CONTACT, ICONS_CONTACT_ADD, UI_ITEM_SCREEN, &contact_details_screen, DETAILS_NEW},
+    {TEXT_TG_LISTS, ICONS_TALKGROUP, UI_ITEM_SCREEN, &pick_list_screen, (void *)&group_lists},
 };
 
 const ui_list_t contacts_menu = {

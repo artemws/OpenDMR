@@ -412,11 +412,19 @@ int list_digit_jump(int digit, int count)
 
 int list_row_index(int row, int32_t selected, int count)
 {
+    return list_row_index_n(row, selected, count, LIST_VIEW_ROWS);
+}
+
+int list_row_index_n(int row, int32_t selected, int count, int rows_shown)
+{
     int top;
 
-    if (count > LIST_VIEW_ROWS) {
-        top = (int)selected - (LIST_VIEW_ROWS / 2);
-        top = (top < 0) ? 0 : ((top > (count - LIST_VIEW_ROWS)) ? (count - LIST_VIEW_ROWS) : top);
+    if (rows_shown < 1) {
+        rows_shown = 1;
+    }
+    if (count > rows_shown) {
+        top = (int)selected - (rows_shown / 2);
+        top = (top < 0) ? 0 : ((top > (count - rows_shown)) ? (count - rows_shown) : top);
         return top + row;
     }
     return (row < count) ? row : -1;
@@ -481,8 +489,10 @@ static void draw(void)
 
     draw_title(l->title, selected, l->count);
 
-    for (int row = 0; row < LIST_VIEW_ROWS; row++) {
-        int index = list_row_index(row, selected, l->count);
+    int32_t rows = list_view_rows_shown();
+
+    for (int row = 0; row < rows; row++) {
+        int index = list_row_index_n(row, selected, l->count, rows);
         char value[VALUE_SIZE];
 
         if (index < 0) {
@@ -499,7 +509,7 @@ static void draw(void)
             .number = list_row_number(index),
         };
 
-        list_view_draw_row(row, &data);
+        list_view_draw_row_shown(row, &data);
     }
 
     // as the keys sit: on the left the menu key where it does something (select_item()), on a value the knob in its
@@ -561,8 +571,10 @@ static void pick_draw(void)
 
     draw_title(p->title, selected, count);
 
-    for (int row = 0; row < LIST_VIEW_ROWS; row++) {
-        int index = list_row_index(row, selected, count);
+    int32_t rows = list_view_rows_shown();
+
+    for (int row = 0; row < rows; row++) {
+        int index = list_row_index_n(row, selected, count, rows);
         char name[PICK_NAME_SIZE];
 
         if (index < 0) {
@@ -584,13 +596,13 @@ static void pick_draw(void)
             .number = list_row_number(index),
         };
 
-        list_view_draw_row(row, &data);
+        list_view_draw_row_shown(row, &data);
     }
 
     if (count == 0) { // a dimmed "List empty" row, nothing to pick
         list_view_row_t empty = {.icon = ICONS_COUNT, .name = text(TEXT_LIST_EMPTY), .dimmed = true};
 
-        list_view_draw_row(0, &empty);
+        list_view_draw_row_shown(0, &empty);
     }
     bars_hint_t arrows = {BARS_KEY_ARROWS, (count > 0) ? text(TEXT_UI_MOVE) : NULL};
     bars_hint_t pick = {BARS_KEY_MENU, (count > 0) ? text(p->action ? p->action : TEXT_UI_SELECT) : NULL};

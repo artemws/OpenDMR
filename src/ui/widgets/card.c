@@ -58,6 +58,7 @@
 #define BANNER_DIM    0x6E6E73
 #define BANNER_BLUE   0x0A84FF
 #define BANNER_SHADOW_ALPHA 5
+#define BANNER_MARK_W 14 // the menu key's mark: three bars, as on the hint bar
 
 bool widgets_classic(void)
 {
@@ -108,7 +109,7 @@ static void map_pin(int32_t cx, int32_t cy)
     paint_round_rect(cx - 3, cy - 6, 6, 6, 3, paint_rgb(BANNER_BLUE), FB_ALPHA_OPAQUE);
 }
 
-void card_banner_draw(const char *title, const char *right, const char *line)
+void card_banner_draw(const char *title, const char *right, const char *line, bool menu)
 {
     const font_t *title_font = &font_roboto17_bold;
     const font_t *right_font = &font_roboto17;
@@ -139,9 +140,19 @@ void card_banner_draw(const char *title, const char *right, const char *line)
     }
     font_draw_text(text_x, y, fit(title, title_font, text_w - right_w, cut, sizeof(cut)), title_font, FONT_ALIGN_LEFT,
                    paint_rgb(BANNER_INK));
+    y += title_font->line_height + 2;
+    if (menu) {
+        int32_t cy = y + (line_font->line_height / 2);
+
+        for (int32_t i = -1; i <= 1; i++) {
+            paint_round_rect(text_x + text_w - BANNER_MARK_W, cy - 1 + (i * 4), BANNER_MARK_W, 2, 0,
+                             paint_rgb(BANNER_DIM), FB_ALPHA_OPAQUE);
+        }
+        text_w -= BANNER_MARK_W + BANNER_GAP;
+    }
     if (line && line[0]) {
-        font_draw_text(text_x, y + title_font->line_height + 2, fit(line, line_font, text_w, cut, sizeof(cut)),
-                       line_font, FONT_ALIGN_LEFT, paint_rgb(BANNER_DIM));
+        font_draw_text(text_x, y, fit(line, line_font, text_w, cut, sizeof(cut)), line_font, FONT_ALIGN_LEFT,
+                       paint_rgb(BANNER_DIM));
     }
 }
 
@@ -486,7 +497,7 @@ static uint32_t tile_rgb(icons_id_t icon)
         [ICONS_SOUND] = 0xE0A800,       [ICONS_LANGUAGE] = 0x2D9CDB, [ICONS_WRENCH] = 0x6C7A89,
         [ICONS_THEME] = 0xBB6BD9,       [ICONS_FM_RADIO] = 0xEB5757, [ICONS_STEREO] = 0xEB5757,
         [ICONS_LOCK] = 0x828282,        [ICONS_MAIL] = 0x2BA3D9,     [ICONS_SQUELCH] = 0x828282,
-        [ICONS_APRS] = 0x2F80ED,
+        [ICONS_APRS] = 0x2F80ED,        [ICONS_IMAGE] = 0x27AE60,
     };
 
     return rgb[icon];

@@ -52,6 +52,7 @@
 #include "power.h"
 #include "rotary.h"
 #include "battery.h"
+#include "p25_phy.h"
 
 #define SYSTIME_MONITOR_STALL_MS  2000
 #define SYSTIME_WATCHDOG_STALL_MS 5000  // a stall this long: the watchdog no longer fed
@@ -198,6 +199,7 @@ void RAM_CODE vApplicationTickHook(void)
     static uint32_t still = 0;
     uint32_t ms = systime_ms;
 
+    afrec_tick();
     if (ms != last_ms) {
         last_ms = ms;
         still = 0;

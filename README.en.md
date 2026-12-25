@@ -14,7 +14,8 @@ permission (see "Licences").
 
 Features: DMR / FM / **P25** (Phase 1 simplex group calls) / **NXDN** (NXDN48 simplex group and individual calls) / **M17** / **YSF** (System Fusion DN simplex) / **D-STAR**
 receive and transmit, channels and VFO, scan, dual watch, contacts, last heard, FM broadcast
-radio, GPS, APRS beacons, amateur satellite passes, DMR hotspot (MMDVM), VOX, user-defined keys, ... See the
+radio, GPS, APRS beacons, amateur satellite passes, SSTV pictures
+(receive and send, 14 modes, also from a satellite pass), DMR hotspot (MMDVM), VOX, user-defined keys, ... See the
 [user manual](docs/manual.en.md).
 
 <p align="center">
@@ -25,7 +26,7 @@ radio, GPS, APRS beacons, amateur satellite passes, DMR hotspot (MMDVM), VOX, us
 <p align="center">
   <img src="docs/manual/en/dual-watch.png" width="240" alt="Dual watch">
   <img src="docs/manual/en/gps.png" width="240" alt="GPS">
-  <img src="docs/manual/en/fm-radio.png" width="240" alt="FM broadcast radio">
+  <img src="docs/manual/en/sstv.png" width="240" alt="SSTV">
 </p>
 
 > ⚠️ **Flashing can brick the radio; you do it at your own risk. Before flashing anything, back up both SPI flash
@@ -55,6 +56,7 @@ Users: download the package from [Releases](../../releases) and follow the
 | `tools/fonts/` | Font conversion (`mkfont.py`), the font files (`mkfont_pack.py` → `build/cjk.bin`, written by the CPS; published in [opendmr-languages](https://github.com/va3bpf/opendmr-languages) with the languages) |
 | `tools/text/` | The generator of the interface text tables and the original language files (from OpenGD77) |
 | `tools/satellite/` | Writes the satellite keps (`write_keps.py`) |
+| `tools/sstv/` | SSTV test tools: test picture signals (`sstv_gen.py`), sent with a HackRF (`sstv_hackrf.py`), the radio's pictures over the cable (`sstv_slot.py`), the decoder checked on the computer (`sstv_c_check.py`) |
 | `tools/ids/` | The DMR ID database with places (`id_db.py`: build it from RadioID's list, write it over the cable; the countries built into the firmware) |
 | `tools/release/` | The release script `make_release.py` |
 

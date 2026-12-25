@@ -3,6 +3,9 @@
 
   py tools/debug/fw_update.py [--port COM6] [--baud auto|375000] [src/build/opendmr.bin]
 
+With the program goes its firmware data (opendmr_data.bin beside it, or --data): the codec overlays and the fonts'
+accented letters, to raw 0x200000 of the data flash (src/services/fwdata.h), its header sector last.
+
 The running firmware (src/, with services/serial_update.c) gets the debug request 'D' 'U' "UPD!": it turns
 the receiver off and stops everything (keys, knob, PTT, power switch: the interrupts are off), then its loader takes
 the update program (updater/updater.bin, built from updater.c for the fixed address of that RAM, 0x44400, by
@@ -35,6 +38,9 @@ DEFAULT_BIN = os.path.join(HERE, '..', '..', 'src', 'build', 'opendmr.bin')
 FLASH_BASE = 0xC000     # the firmware area of the program flash (opendmr.bin starts there)
 FLASH_END = 0x100000    # the end of the 1 MB program flash (the stock firmware ended at 0xDE000)
 SECTOR = 4096
+DATA_FLAG = 0x80000000  # updater.c: an address of the data flash
+DATA_BASE = 0x200000    # the firmware data (src/services/fwdata.h)
+DATA_END = 0x280000
 ERRORS = {1: 'the sector came in damaged', 2: 'address outside the firmware area', 3: 'read back different',
           4: 'the flash stayed busy', 5: 'the request was cut short'}
 
@@ -326,6 +332,7 @@ def bar(done, total, written, width=40):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('bin', nargs='?', default=DEFAULT_BIN, help='opendmr.bin (not the BFUV32 file)')
+    ap.add_argument('--data', help='the firmware data (default: opendmr_data.bin beside the program)')
     ap.add_argument('--port', default='COM6')
     ap.add_argument('--all', action='store_true', help='write every sector, the same ones too')
     ap.add_argument('--baud', default='auto',
@@ -347,7 +354,21 @@ def main():
     image += b'\xFF' * (-len(image) % SECTOR)
     if FLASH_BASE + len(image) > FLASH_END:
         sys.exit('too big for the firmware area: %d bytes' % len(image))
-    sectors = [(FLASH_BASE + i, image[i:i + SECTOR]) for i in range(0, len(image), SECTOR)]
+    program = [(FLASH_BASE + i, image[i:i + SECTOR]) for i in range(0, len(image), SECTOR)]
+
+    data_path = args.data or os.path.join(os.path.dirname(args.bin),
+                                          os.path.basename(args.bin).replace('_BFUV32', '').replace('.bin', '_data.bin'))
+    if not os.path.exists(data_path):
+        sys.exit('no firmware data %s (--data): the program alone would run without its codecs' % data_path)
+    data = open(data_path, 'rb').read()
+    if data[:8] != b'ODMRDAT1':
+        sys.exit('%s is not firmware data' % data_path)
+    data += b'\xFF' * (-len(data) % SECTOR)
+    if DATA_BASE + len(data) > DATA_END:
+        sys.exit('firmware data too big: %d bytes' % len(data))
+    data_sectors = [(DATA_FLAG | (DATA_BASE + i), data[i:i + SECTOR]) for i in range(0, len(data), SECTOR)]
+    # the header's sector last: a run cut short leaves no header that matches
+    sectors = data_sectors[1:] + program + data_sectors[:1]
 
     u = Updater(args.port)
     t0 = time.time()
@@ -359,8 +380,8 @@ def main():
         if u.p.baudrate != UART_CLOCK // divisor:
             sys.exit('the cable did not take %s baud: the radio stays in the update at %d, run again (or --baud auto)'
                      % (args.baud, u.p.baudrate))
-    print('the radio is in the update at %d baud (%d sectors, %s)' % (u.p.baudrate, len(sectors),
-                                                                       os.path.basename(args.bin)))
+    print('the radio is in the update at %d baud (%d sectors, %s + %s)' % (u.p.baudrate, len(sectors),
+          os.path.basename(args.bin), os.path.basename(data_path)))
     screen = Screen(u.p)
     screen.line('title', 'Firmware update')
     screen.line('chip', 'Do not power off', RED)
@@ -402,7 +423,8 @@ def main():
             u.slower(lambda: u.write_sector(a, dict(sectors)[a]), args.port)
         bad = u.slower(different, args.port)
     if bad:
-        sys.exit('\nstill different: %s (the radio stays in the update: run again)' % ', '.join(hex(a) for a in bad))
+        sys.exit('\nstill different: %s (the radio stays in the update: run again)'
+                 % ', '.join(hex(a & ~DATA_FLAG) + (' (data)' if a & DATA_FLAG else '') for a in bad))
     screen.line('title', 'Update done', GREEN)
     screen.line('chip', 'Restarting', GREEN)
     u.restart()

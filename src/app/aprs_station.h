@@ -36,4 +36,7 @@
 
 extern const ui_screen_t aprs_station_screen;
 
+// The APRS banner's action (ui_set_banner_action()): the menu key on it opens the station's page
+void aprs_station_init(void);
+
 #endif

@@ -1,5 +1,5 @@
 """Record one radio's D-STAR transmission with the other's discriminator (the receiver in M17 mode: its raw tap,
-12000 samples at 8 kHz, 1.5 s) into dstar/data/cap/<name>.raw. The receiver on the sender's TX frequency.
+12000 samples at 19.2 kHz, 0.625 s) into dstar/data/cap/<name>.raw. The receiver on the sender's TX frequency.
 
   python dstar/py/record_tx.py name --tx COM23 --rx COM22 [--delay 0.3]
 """
@@ -34,7 +34,7 @@ def main():
     rx.value_write(s.resolve('m17_raw_hold'), 4, N + 1)
     time.sleep(a.delay)
     ui.ptt(True)
-    time.sleep(N / 8000 + 0.3)
+    time.sleep(N / 19200 + 0.3)
     ui.ptt(False)
     ui.close()
     n = rx.value_read(s.resolve('m17_raw_tap_n'), 4)

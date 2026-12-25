@@ -1,6 +1,7 @@
-"""A YSF transmission recorded as the software receivers get it (the FD6818's discriminator at 8 kHz, FM_BANDWIDTH 0x0F):
-the transmitter (in YSF) keyed by the test link, the receiver in M17 mode (its raw recording tap, m17_radio.c
-m17_raw_tap) takes 12000 samples (1.5 s) from --after seconds on. Saved to ysf/data/cap/<name>.raw (16-bit, 8 kHz);
+"""A YSF transmission recorded as the software receivers get it (the FD6818's discriminator at 19.2 kHz,
+FM_BANDWIDTH 0x0F): the transmitter (in YSF) keyed by the test link, the receiver in M17 mode (its raw recording tap,
+m17_radio.c m17_raw_tap) takes 12000 samples (0.625 s) from --after seconds on. Saved to ysf/data/cap/<name>.raw
+(16-bit, 19.2 kHz);
 decode with  python ysf/py/demod.py ysf/data/cap/<name>.raw  or  ysf/c/ysf_test.exe rx ysf/data/cap/<name>.raw
 
   python ysf/py/capture.py name [--tx COM23] [--rx COM22] [--after 1.0] [--seconds 3] [--low]

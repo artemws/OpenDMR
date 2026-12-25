@@ -1,6 +1,6 @@
 // PC tests of the firmware's YSF code (src/services/ysf_core.c, p25_demod.c with YSF's sync):
-//   ysf_test rx in.raw [out.bit [out.dibits]] 8 kHz S16LE discriminator recording -> frames (one line each), the voice as
-//                                       DMR's 72-bit AMBE frames (9 bytes) into out.bit
+//   ysf_test rx in.raw [out.bit [out.dibits]] 19.2 kHz S16LE discriminator recording -> frames (one line each), the
+//                                       voice as DMR's 72-bit AMBE frames (9 bytes) into out.bit
 //   ysf_test dibits in.dibits [out.bit] the same from dibits (one a byte, as on the air)
 //   ysf_test tx in.bit out.dibits SRC  a V/D mode 2 call from SRC to ALL with the AMBE frames of in.bit (5 a frame):
 //                                       preamble, HC, CC (FN 0..6, FT 6), TC; one dibit a byte

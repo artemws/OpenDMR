@@ -29,7 +29,8 @@
 /*
  * OpenDMR, service: the P25 Phase 1 receiver and transmitter (docs/p25.md).
  *
- * Received in software (as NXDN, M17 and DMR, afrx.c): the modem records the discriminator (8 kHz), p25_demod.c
+ * Received in software (as NXDN, M17 and DMR, afrx.c): the modem records the discriminator (38.4 kHz, taken at
+ * 19.2 kHz: p25_phy.c AFREC_19K2), p25_demod.c
  * demodulates the C4FM and gives the dibits on the air one by one to p25-core's receiver (sync, NID, status dibits,
  * data units); each IMBE frame of an LDU is decoded as soon as it is in, into the playback's queue of 20 ms frames
  * (voice_play.c, the prompt FIFO). Until 2026-11 the HR_C7000's physical layer received (its blocks of 144 dibits,
@@ -756,9 +757,15 @@ static void transmit(void)
     afrx_fifo_finish(started); // sent out, the RF off, the mic off
 }
 
+// the recording's samples until the task reads them (p25_phy.c afrec_ring(): the 1 ms tick writes)
+#define REC_RING 1024
+static int16_t rec_ring[REC_RING] OVERLAY_BSS;
+
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT, // no band-pass, no de-emphasis
-    .read_parts = true,
+    .rate = AFREC_19K2, // the recording at 19.2 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .overlay = OVERLAY_P25,
     .play = &play_cfg,
     .rx_init = rx_init,

@@ -29,10 +29,10 @@
 /*
  * OpenDMR, service: the NXDN48 and NXDN96 receiver (nxdn_radio.h, nxdn/README.md).
  *
- * The modem records its AF input (the FD6818's discriminator, the DMR settings kept) in two halves of 256 samples;
- * the task reads each half as the modem finishes it (every 32 ms) into nxdn_core.c, which finds the frames and decodes
- * them. Voice frames (VCH, AMBE+2 in DMR's bit order) go through our vocoder into the playback's queue of 20 ms frames
- * (voice_play.c: into the prompt FIFO, the path the beeps take, which plays while the modem stays in FM).
+ * The modem records its AF input (the FD6818's discriminator, the DMR settings kept) at 38.4 kHz, the 1 ms tick
+ * takes it at 19.2 kHz (p25_phy.c AFREC_19K2); the task gives those every 1 ms to nxdn_core.c, which finds the frames
+ * and decodes them. Voice frames (VCH, AMBE+2 in DMR's bit order) go through our vocoder into the playback's queue
+ * of 20 ms frames (voice_play.c: into the prompt FIFO, the path the beeps take, which plays while the modem stays in FM).
  * The caller and the group come from the SACCH superframe (VCALL) or a FACCH1; a TX_REL or no voice for CALL_TIMEOUT
  * ends the call. NXDN96 (nxdn_radio_start(true)) the same at 4800 symbols/s: its EHR voice frames (4 VCH) come every
  * other 40 ms frame, the others FACCH1 (the commercial repeater heard, 2026-12-10), the voice at NXDN48's pace. The
@@ -538,9 +538,15 @@ static void end_call(void)
     }
 }
 
+// the recording's samples until the task reads them (p25_phy.c afrec_ring(): the 1 ms tick writes)
+#define REC_RING 512 // 27 ms (the overlay full)
+static int16_t rec_ring[REC_RING] OVERLAY_BSS;
+
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT,
-    .read_parts = true,
+    .rate = AFREC_19K2, // the recording at 19.2 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .overlay = OVERLAY_AMBE,
     .play = &play_cfg,
     .rx_init = rx_init,

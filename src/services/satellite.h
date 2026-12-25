@@ -70,6 +70,9 @@ int satellite_load(void); // reads the keps from the codeplug; the number of sat
 int satellite_count(void);
 const char *satellite_name(int sat);
 const satellite_freq_t *satellite_freq(int sat, satellite_freq_kind_t kind);
+// The digital mode the voice frequencies may be used in as well (#388; the CPS marks it): CODEPLUG_MODE_DMR, _P25,
+// _YSF or _DSTAR; CODEPLUG_MODE_FM: FM only
+uint8_t satellite_digital_mode(int sat);
 
 // The location of the settings (settings.location_lat / lon); false: not set
 bool satellite_set_observer_from_settings(void);

@@ -226,20 +226,20 @@ static uint16_t viterbi(const int8_t *payload, unsigned first, uint8_t *out, uns
     return errors;
 }
 
-// the LICH: 4 Golay words in the coded bits 0 .. 95: 40 bits of the LSF and the chunk number (0 .. 5)
-static void lich(m17_rx *r)
+// the LICH: 4 Golay words in the coded bits 0 .. 95: 40 bits of the LSF and the chunk number (0 .. 5) into bits;
+// false: a word did not decode
+static bool lich_decode(const int8_t *payload, uint8_t bits[6])
 {
-    uint8_t bits[6] = {0};
+    memset(bits, 0, 6);
     for (int w = 0; w < 4; w++) {
         uint32_t cw = 0;
         for (int i = 0; i < 24; i++) {
-            int b = coded_bit(r->payload, (unsigned)(24 * w + i));
+            int b = coded_bit(payload, (unsigned)(24 * w + i));
             cw = (cw << 1) | (uint32_t)(b > 0);
         }
         uint16_t d;
         if (!golay_decode(cw, &d)) {
-            r->lich_bad++;
-            return;
+            return false;
         }
         if (w & 1) { // the second 12 bits of a pair of words: the low half of byte 1, byte 2
             bits[3 * (w / 2) + 1] |= (uint8_t)(d >> 8);
@@ -248,6 +248,30 @@ static void lich(m17_rx *r)
             bits[3 * (w / 2)] = (uint8_t)(d >> 4);
             bits[3 * (w / 2) + 1] = (uint8_t)(d << 4);
         }
+    }
+    return true;
+}
+
+bool m17_lich_check(const int8_t payload[184])
+{
+    uint8_t bits[6];
+    return lich_decode(payload, bits);
+}
+
+bool m17_lsf_check(const int8_t payload[184])
+{
+    uint8_t lsf[M17_LSF_BYTES];
+    uint16_t soft;
+    viterbi(payload, 0, lsf, 240, P1, &soft);
+    return crc16(&CRC16_M17, lsf, sizeof(lsf)) == 0;
+}
+
+static void lich(m17_rx *r)
+{
+    uint8_t bits[6];
+    if (!lich_decode(r->payload, bits)) {
+        r->lich_bad++;
+        return;
     }
     r->lich_ok++;
     unsigned n = bits[5] >> 5;

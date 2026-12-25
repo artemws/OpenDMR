@@ -390,9 +390,10 @@ static void change(int item, int direction, bool fast, uint8_t modifiers)
             }
             break;
         case ITEM_STEP: {
+            int count = (int)vfo_screen_step_count(edit);
             int step = (edit->vfo_flag5 >> VFO_STEP_SHIFT) + direction;
 
-            step = (step < 0) ? 0 : ((step >= VFO_SCREEN_STEPS) ? (VFO_SCREEN_STEPS - 1) : step);
+            step = (step < 0) ? 0 : ((step >= count) ? (count - 1) : step);
             edit->vfo_flag5 = (uint8_t)((edit->vfo_flag5 & 0x0F) | (step << VFO_STEP_SHIFT));
             break;
         }
@@ -1043,9 +1044,8 @@ void channel_details_step_frequency(bool tx, int direction)
         apply_shift(direction);
         return;
     }
-    int32_t step = (int32_t)vfo_screen_step_of(edit) * direction;
-    uint32_t rx = edit->rx_freq + (uint32_t)step;
-    uint32_t tx_freq = edit->tx_freq + (uint32_t)step;
+    uint32_t rx = vfo_screen_step_frequency(edit, edit->rx_freq, direction);
+    uint32_t tx_freq = edit->tx_freq + (rx - edit->rx_freq); // along, the offset kept
 
     if (!codeplug_frequency_is_valid(rx)) {
         return;
@@ -1229,8 +1229,10 @@ static void draw(void)
     bars_draw_title(text(TEXT_CHANNEL_DETAILS), position);
     bool adjustable = false;
 
-    for (int row = 0; row < LIST_VIEW_ROWS; row++) {
-        int item = list_row_index(row, current, ITEM_COUNT);
+    int32_t rows = list_view_rows_shown();
+
+    for (int row = 0; row < rows; row++) {
+        int item = list_row_index_n(row, current, ITEM_COUNT, rows);
         if (item < 0) {
             break;
         }
@@ -1252,7 +1254,7 @@ static void draw(void)
         };
 
         adjustable |= data.selected && data.adjustable;
-        list_view_draw_row(row, &data);
+        list_view_draw_row_shown(row, &data);
     }
 
     bars_hint_t arrows = {BARS_KEY_ARROWS, text(TEXT_UI_MOVE)};

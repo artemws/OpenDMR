@@ -29,8 +29,9 @@
 /*
  * OpenDMR, service: the D-STAR receiver (dstar_radio.h, dstar/README.md).
  *
- * As the YSF receiver (ysf_radio.c): the modem records its AF input (the FD6818's discriminator, 8 kHz, no
- * de-emphasis) in halves of 256 samples; the software receivers' task (afrx.c) gives each half to dstar_demod.c
+ * As the YSF receiver (ysf_radio.c): the modem records its AF input (the FD6818's discriminator, no de-emphasis) at
+ * 38.4 kHz, the 1 ms tick takes it at 19.2 kHz (p25_phy.c AFREC_19K2); the software receivers' task (afrx.c) gives
+ * those every 1 ms to dstar_demod.c
  * (GMSK), whose bits go into dstar_core.c. Each voice frame's AMBE 3600x2400 goes through our vocoder into the
  * playback's queue of 20 ms frames (voice_play.c, the prompt FIFO).
  *
@@ -488,9 +489,15 @@ bool dstar_radio_transmitting(void)
     return afrx_transmitting();
 }
 
+// the recording's samples until the task reads them (p25_phy.c afrec_ring(): the 1 ms tick writes)
+#define REC_RING 1024
+static int16_t rec_ring[REC_RING] OVERLAY_BSS;
+
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT, // no band-pass, no de-emphasis
-    .read_parts = true,
+    .rate = AFREC_19K2, // the recording at 19.2 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .overlay = OVERLAY_AMBE,
     .play = &play_cfg,
     .rx_init = rx_init,

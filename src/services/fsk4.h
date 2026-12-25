@@ -26,9 +26,10 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// 4FSK from the FM discriminator recording at 8 kHz, the parts the software receivers share (NXDN, M17, DMR): the
-// samples kept in a ring and read at any time by cubic interpolation, an input FIR, a least squares fit of gain and DC
-// to known symbols (a sync word), soft symbols. No OS, no hardware, all integer; also built on the PC.
+// 4FSK from the FM discriminator recording at 19.2 kHz (p25_phy.c AFREC_19K2), the parts the software receivers share
+// (DMR, P25, YSF, NXDN): the samples kept in a ring and read at any time by cubic interpolation, an input FIR, a least
+// squares fit of gain and DC to known symbols (a sync word), soft symbols. No OS, no hardware, all integer; also built
+// on the PC.
 #ifndef FSK4_H
 #define FSK4_H
 
@@ -38,21 +39,26 @@
 // Times are in samples Q12 (int32: the receivers move them back before 2^19 samples)
 #define FSK4_Q   12
 #define FSK4_ONE (1 << FSK4_Q)
-// 4800 symbols/s (M17, DMR): a symbol every 5/3 samples; 2400 (NXDN48) 10/3
-#define FSK4_SPS_4800_NUM 20480 // symbol k of a frame at t: t + (k * NUM + DEN / 2) / DEN
-#define FSK4_SPS_DEN      3
+#define FSK4_FS   19200
+// 4800 symbols/s (DMR, P25, YSF, NXDN96): a symbol every 4 samples; 2400 (NXDN48) 8
+#define FSK4_SPS_4800_NUM (4 * FSK4_ONE) // symbol k of a frame at t: t + (k * NUM + DEN / 2) / DEN
+#define FSK4_SPS_DEN      1
 
-// the samples: ring[n % size] sample n (size a power of two); within +-65535 (the interpolation's products in 32 bits)
+// the samples: ring[n % size] sample n (size a power of two), 16 bits (put clips)
 typedef struct {
-    int32_t *x;
+    int16_t *x;
     uint32_t mask; // size - 1
     uint32_t n;    // samples in so far
 } fsk4_ring;
 
-void fsk4_ring_init(fsk4_ring *r, int32_t *buf, uint32_t size);
+void fsk4_ring_init(fsk4_ring *r, int16_t *buf, uint32_t size);
+static inline int16_t fsk4_clip16(int32_t v)
+{
+    return (int16_t)((v > 32767) ? 32767 : ((v < -32767) ? -32767 : v));
+}
 static inline void fsk4_put(fsk4_ring *r, int32_t v)
 {
-    r->x[r->n & r->mask] = v;
+    r->x[r->n & r->mask] = fsk4_clip16(v);
     r->n++;
 }
 // the signal at time t (Q12), cubic (Catmull-Rom); needs the samples t - 1 .. t + 2
@@ -71,15 +77,32 @@ static inline int32_t fsk4_sym_t(int32_t t, int k, int32_t num, int32_t den)
 // the samples moved back by `by` (a multiple of the ring's size): n reduced, the caller's times by by << FSK4_Q
 void fsk4_rebase(fsk4_ring *r, uint32_t by);
 
-// An FIR on the input: taps Q(shift), the history in hist (taps long)
-#define FSK4_RRC_TAPS 21 // the receive filter at 4800 symbols/s (DMR, P25): root raised cosine, alpha 0.2, +-6 symbols
-extern const int16_t fsk4_rrc_4800[FSK4_RRC_TAPS]; // Q12, sum 4096
+// Each sample's sign (against a slow mean) for hunting a sync: kept by phase (n % 4: a symbol every 4 samples), so
+// that the 24 symbols of a sync starting at sample i are 24 bits in a row of one phase. words: size / 32 (size the
+// ring's, a multiple of 128)
+static inline void fsk4_sign_put(uint32_t *words, uint32_t size, uint32_t n, bool positive)
+{
+    uint32_t b = ((n & 3) * (size / 4)) + ((n >> 2) & (size / 4 - 1));
+    if (positive) {
+        words[b >> 5] |= 1U << (b & 31);
+    } else {
+        words[b >> 5] &= ~(1U << (b & 31));
+    }
+}
+// the signs of samples i, i + 4, i + 8 ... (64 of them, bit k: sample i + 4 k)
+uint64_t fsk4_sign_window(const uint32_t *words, uint32_t size, uint32_t i);
+
+// A symmetric FIR on the input (n odd; taps[0 .. n / 2] given, Q(shift)): the history in hist (2 n: kept twice, no
+// wrapping in the sums), the input clipped to 16 bits
+#define FSK4_RRC_TAPS 49 // the receive filter at 4800 symbols/s (DMR, P25, YSF, NXDN96): root raised cosine, alpha 0.2,
+                         // +-6 symbols
+extern const int16_t fsk4_rrc_4800[FSK4_RRC_TAPS / 2 + 1]; // Q12, sum 4096
 typedef struct {
     const int16_t *taps;
-    int32_t *hist;
+    int16_t *hist;
     int n, pos, shift;
 } fsk4_fir;
-void fsk4_fir_init(fsk4_fir *f, const int16_t *taps, int32_t *hist, int n, int shift);
+void fsk4_fir_init(fsk4_fir *f, const int16_t *taps, int16_t *hist, int n, int shift);
 int32_t fsk4_fir_step(fsk4_fir *f, int32_t x);
 
 // Gain and DC by least squares of the values v to the symbols p (levels +-1, +-3), n of them: v ~ g p + dc. The gain
@@ -96,9 +119,8 @@ int fsk4_soft(int32_t v, int32_t g, int32_t dc, int one);
 // A block's symbols in levels Q8 (+3: 768): the four levels' means from the decisions (thresholds 0, +-512), the
 // thresholds put at their midpoints, mapped back to 0 and +-512, piecewise linear (the FM's non-linearity, DC)
 void fsk4_relevel(int32_t *z, int n);
-// The same block through the 3-tap equaliser (-0.05, 0.95, -0.05: least squares on DMR's recordings, and on M17's
-// -0.03, 0.95, -0.025 nearly as good: the intersymbol interference at 5/3 samples a symbol); its first and last
-// symbols as they are
+// The same block through the 3-tap equaliser (-0.05, 0.95, -0.05: least squares on DMR's 8 kHz recordings, the
+// intersymbol interference of the old 3.3 kHz low-pass); its first and last symbols as they are
 void fsk4_eq3(int32_t *z, int n);
 
 #endif

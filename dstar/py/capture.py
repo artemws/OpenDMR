@@ -1,5 +1,5 @@
 """Record the hotspot's D-Star transmission with our receiver's discriminator (the M17 raw tap: 12000 samples at
-8 kHz, 1.5 s) into dstar/data/cap/<name>.raw. The receiver on the hotspot's TX frequency in M17 mode; the file is
+19.2 kHz, 0.625 s) into dstar/data/cap/<name>.raw. The receiver on the hotspot's TX frequency in M17 mode; the file is
 played in a loop with gaps and the recording starts in the gap after the first play, so the next play's bit sync and
 header are in it.
 
@@ -68,7 +68,7 @@ def main():
         rx.value_write(s.resolve('m17_raw_tap_n'), 4, 0)
         rx.value_write(s.resolve('m17_raw_hold'), 4, N + 1)
         print('end of the first play: recording')
-        time.sleep(N / 8000 + 0.3)
+        time.sleep(N / 19200 + 0.3)
     finally:
         hotspot(c, '/usr/local/p25tx/p25tx-ctl stop')
     n = rx.value_read(s.resolve('m17_raw_tap_n'), 4)

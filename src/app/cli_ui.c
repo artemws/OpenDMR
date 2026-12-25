@@ -56,7 +56,7 @@
 // The screens with a name in the state (the others: "other")
 extern const ui_screen_t channel_screen, vfo_screen, dual_watch_screen, channel_details_screen, fm_radio_screen,
     gps_screen, rssi_screen, satellite_screen, last_heard_screen, number_entry_screen, pin_screen, cps_screen,
-    hotspot_screen, message_box_screen, calibration_screen, freq_cal_screen;
+    hotspot_screen, message_box_screen, calibration_screen, freq_cal_screen, ident_screen;
 
 static const struct {
     const ui_screen_t *screen;
@@ -83,6 +83,7 @@ static const struct {
     {&message_box_screen, "message_box"},
     {&calibration_screen, "calibration"},
     {&freq_cal_screen, "freq_cal"},
+    {&ident_screen, "ident"},
     {&firmware_info_screen, "firmware_info"},
     {&radio_info_screen, "radio_info"},
 };
@@ -484,7 +485,7 @@ static bool parse_tone(const char *s, uint16_t *value)
 
 static bool parse_mode(const char *s, uint8_t *mode)
 {
-    for (uint8_t m = CODEPLUG_MODE_FM; m <= CODEPLUG_MODE_DSTAR; m++) {
+    for (uint8_t m = CODEPLUG_MODE_FM; m < CODEPLUG_MODES; m++) {
         if (strcmp(s, codeplug_mode_name(m)) == 0) {
             *mode = m;
             return true;

@@ -31,7 +31,9 @@
 
 #include "ui.h"
 
-// The last heard list (menuLastHeard.c): main menu "Last heard"; the data: last_heard.h (services)
+// The last heard list (menuLastHeard.c): main menu "Last heard"; the data: last_heard.h (services). Its arg
+// LAST_HEARD_SCREEN_APRS: the APRS stations only (the APRS menu's "Stations heard")
 extern const ui_screen_t last_heard_screen;
+#define LAST_HEARD_SCREEN_APRS ((void *)1)
 
 #endif

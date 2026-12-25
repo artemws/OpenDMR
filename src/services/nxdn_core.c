@@ -29,15 +29,17 @@
 /*
  * OpenDMR, service: NXDN48 and NXDN96 receive from FM discriminator audio (nxdn_core.h).
  *
- * Demodulation (nxdn/README.md, the radio's FM recording): the de-emphasis undone (x + tau dx/dt), a low-pass at
- * 0.6 x the symbol rate, the FSW (TS 1-A Table 4.4-2) searched every 1/3 sample (0.1 symbol) by normalised
- * correlation, the best over a whole frame taken; once found, each frame is timed on its own FSW (searched within half
+ * Demodulation (nxdn/README.md, the radio's FM recording at 19.2 kHz): the de-emphasis undone (x + tau dx/dt), a
+ * low-pass at 0.83 x the symbol rate (NXDN48; NXDN96 the root raised cosine), the FSW (TS 1-A Table 4.4-2) searched
+ * every sample (1/8 symbol NXDN48, 1/4 NXDN96) by normalised
+ * correlation (where the signs of its 10 symbols at their nearest samples, the mean removed, mostly agree: the
+ * correlation is most of the CPU time hunting in noise, #573), the best over a whole frame taken; once found, each frame is timed on its own FSW (searched within half
  * a symbol of where it is due), scaled and offset by a fit of its 10 FSW symbols, and its 192 symbols read by cubic
  * interpolation. Frames (TS 1-A 4.4 - 4.6): the 182 symbols after the FSW descrambled (X^9 + X^4 + 1 from 0x0E4), LICH
  * (7 bits and parity), SACCH (soft Viterbi K = 5, CRC6), each half voice (2 VCH of 72 bits: AMBE+2 frames in DMR's bit
  * order) or FACCH1 (soft Viterbi, CRC12).
  *
- * All in integers (the DM-32's CPU has no FPU): samples int32 (kept within +-65535), times in samples Q12, symbols
+ * All in integers (the DM-32's CPU has no FPU): samples 16 bits, times in samples Q12, symbols
  * after the level fit Q8 (+-3 -> +-768). Only the low-pass's taps are worked out in floats, once.
  */
 
@@ -48,13 +50,14 @@
 
 #define Q             12
 #define ONE           (1 << Q)               // a sample
-#define SPS_48        13653                  // NXDN48 (2400 symbols/s): 10 / 3 samples a symbol, Q12
-#define SPS_96        6827                   // NXDN96 (4800 symbols/s): 5 / 3
+#define SPS_48        (8 * ONE)              // NXDN48 (2400 symbols/s): 8 samples a symbol, Q12
+#define SPS_96        (4 * ONE)              // NXDN96 (4800 symbols/s): 4
 #define SPS_NOMINAL   (r->sps)               // the receiver's (nxdn_rx_init())
-#define HUNT_STEP     1365                   // 1/3 sample
-#define HUNT_FINE     171                    // 1/24 sample
-#define TRACK_STEP    683                    // 1/6 sample
+#define HUNT_STEP     ONE                    // a sample
+#define HUNT_FINE     410                    // 1/10 sample
+#define TRACK_STEP    1638                   // 0.4 sample
 #define HUNT_THRESH   3482                   // 0.85 (Q12): the correlation to take an FSW while hunting
+#define HUNT_SIGNS    8                      // of the 10 symbols' signs at least (or at most 10 - this): correlated
 #define TRACK_THRESH  2458                   // 0.60: ... and while locked (near where it is due)
 #define HUNT_APART    (3 * SPS_NOMINAL)      // candidates this far apart are different peaks (SPS_NOMINAL: r in scope)
 #define HUNT_SPAN     (NXDN_FRAME_SYMS * SPS_NOMINAL) // looked at after the first over it, for the best ...
@@ -69,7 +72,6 @@
 #define SACCH_SYMS    30
 #define VCH_SYMS      36
 #define LP_SHIFT      13                     // the low-pass's taps Q13
-#define SAMPLE_MAX    65535
 #define REBASE_AT     (1u << 16)
 #define REBASE_BY     (1u << 15) // a multiple of NXDN_RING
 
@@ -98,13 +100,13 @@ static void tables(void)
     if (tables_ready) {
         return;
     }
-    // a Hamming-windowed sinc at 2000 Hz for 8 kHz, unit gain at DC (1440 Hz before: the symbols' intersymbol
+    // a Hamming-windowed sinc at 2000 Hz, unit gain at DC (at 8 kHz 1440 Hz before: the symbols' intersymbol
     // interference cost more than the noise let in, 2026-11-21: -110 dBm 0.67 % -> 0.06 %, -115 dBm 0.82 % -> 0.29 %
     // with the levels from the decisions, nxdn/py/tap_ber.py)
     float h[NXDN_LP_TAPS], sum = 0.0f;
     for (int i = 0; i < NXDN_LP_TAPS; i++) {
         float t = (float)i - (NXDN_LP_TAPS - 1) / 2.0f;
-        float fc = (float)nxdn_rx_lp_hz / 8000.0f;
+        float fc = (float)nxdn_rx_lp_hz / (float)NXDN_FS;
         h[i] = (t == 0.0f) ? 2.0f * fc : sinf(2.0f * (float)M_PI * fc * t) / ((float)M_PI * t);
         h[i] *= 0.54f - 0.46f * cosf(2.0f * (float)M_PI * (float)i / (NXDN_LP_TAPS - 1));
         sum += h[i];
@@ -202,6 +204,22 @@ static int32_t corr(const nxdn_rx *r, int32_t t, int32_t period, int32_t min_q12
         return 0;
     }
     return (int32_t)(((int64_t)dot << Q) / root);
+}
+
+// Hunting: the FSW's 10 symbols at their nearest samples, the mean removed, their signs as the FSW's (or all the
+// other way) for at least HUNT_SIGNS of them; only then corr() (a tenth of the cost: no interpolation, no 64 bits)
+static bool signs_agree(const nxdn_rx *r, int32_t t, int32_t period)
+{
+    int32_t v[10], sum = 0;
+    for (int k = 0; k < 10; k++) {
+        v[k] = r->ring.x[(uint32_t)((t + k * period + ONE / 2) >> Q) & r->ring.mask];
+        sum += v[k];
+    }
+    int agree = 0;
+    for (int k = 0; k < 10; k++) {
+        agree += ((10 * v[k] > sum) == (fsw[k] > 0));
+    }
+    return (agree >= HUNT_SIGNS) || (agree <= (10 - HUNT_SIGNS));
 }
 
 /* ---- channel coding ---- */
@@ -395,8 +413,8 @@ static int32_t level_error(const int32_t *z)
     return sum;
 }
 
-#define REFINE_SPAN 1024 // the frame's timing refined within +-1/4 sample ...
-#define REFINE_STEP 171  // ... in steps of 1/24, to where its symbols are nearest the levels
+#define REFINE_SPAN 2458 // the frame's timing refined within +-0.6 sample ...
+#define REFINE_STEP 410  // ... in steps of 1/10, to where its symbols are nearest the levels
 
 // The frame at t0 decoded into out; true when it looks real (LICH parity, and the SACCH's CRC on a traffic channel)
 static bool frame_decode(const nxdn_rx *r, int32_t t0, int polarity, int32_t c, nxdn_frame_t *out)
@@ -522,7 +540,7 @@ static void process(nxdn_rx *r)
 
     for (;;) {
         if (r->state == 0) {
-            // hunting: every 1/3 sample, the best within HUNT_SPAN of the first over the threshold (a frame's content
+            // hunting: every sample, the best within HUNT_SPAN of the first over the threshold (a frame's content
             // can look like an FSW: the test signal's last 10 symbols did, 10 symbols before the real one; its frame
             // does not decode, and the hunt goes on). It goes on from where it stopped when more samples come.
             if (r->hunt_t < oldest) {
@@ -533,7 +551,7 @@ static void process(nxdn_rx *r)
                 if ((r->hunt_first >= 0) && (r->hunt_t > r->hunt_end)) {
                     break;
                 }
-                int32_t c = corr(r, r->hunt_t, SPS_NOMINAL, HUNT_THRESH);
+                int32_t c = signs_agree(r, r->hunt_t, SPS_NOMINAL) ? corr(r, r->hunt_t, SPS_NOMINAL, HUNT_THRESH) : 0;
                 if (iabs(c) >= HUNT_THRESH) {
                     if (r->hunt_first < 0) {
                         r->hunt_first = r->hunt_t;
@@ -550,7 +568,7 @@ static void process(nxdn_rx *r)
             if ((r->hunt_first < 0) || (r->hunt_t <= r->hunt_end)) {
                 return; // more samples first
             }
-            // the candidates refined to 1/24 sample; which one is the frame: told by decoding (state 2)
+            // the candidates refined to 1/10 sample; which one is the frame: told by decoding (state 2)
             for (int i = 0; i < r->ncand; i++) {
                 int32_t t = r->cand_t[i], best = iabs(r->cand_c[i]);
                 for (int32_t d = -HUNT_STEP; d <= HUNT_STEP; d += HUNT_FINE) {
@@ -690,13 +708,11 @@ void nxdn_rx_samples(nxdn_rx *r, const int16_t *x, int count)
 {
     for (int i = 0; i < count; i++) {
         // a quarter: the recording comes near full scale (an rms of 11000 on the radio), the de-emphasis undone
-        // makes that some 4 times more, and the low-pass's sums need it under 2^17 to stay within 32 bits
+        // makes that some 4 times more (fsk4_fir_step() takes 16 bits)
         int32_t s = x[i] >> 2;
         int32_t y = s + ((r->deemph_q4 * (s - r->x_prev)) >> 4); // the receive de-emphasis undone
         r->x_prev = s;
-        y = (y > 131071) ? 131071 : ((y < -131071) ? -131071 : y);
-        int32_t acc = fsk4_fir_step(&r->lp, y);
-        fsk4_put(&r->ring, (acc > SAMPLE_MAX) ? SAMPLE_MAX : ((acc < -SAMPLE_MAX) ? -SAMPLE_MAX : acc));
+        fsk4_put(&r->ring, fsk4_fir_step(&r->lp, y));
     }
     process(r);
     // the times kept small (32-bit Q12 times need them under 2^19 samples), moved back by a multiple of the ring

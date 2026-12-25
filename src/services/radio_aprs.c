@@ -74,8 +74,8 @@ radio_request_t radio_aprs_send(const uint8_t *bits, uint16_t bit_count, bool ba
     codeplug_channel_t c;
     radio_request_t id = 0;
 
-    // Not now: the radio busy, no channel, receive only
-    if (rs.is_transmitting || rs.ptt_down || rs.has_new_channel || rs.is_scanning || hotspot_active() ||
+    // Not now: the radio busy, a scan (not the dual watch held on its selected path for it), no channel, receive only
+    if (rs.is_transmitting || rs.ptt_down || rs.has_new_channel || scan_blocks_tx() || hotspot_active() ||
         !radio_get_channel(&c) || codeplug_channel_rx_only(&c)) {
         return 0;
     }

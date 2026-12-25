@@ -58,7 +58,7 @@ bool settings_valid(void)
 }
 
 // settingsRestoreDefaultSettings() of the main firmware, DM-32 build, with the values its enums have there. Not taken
-// over: the DMR mic gain is 16 (it was 11; with the 20 dB analog boost of modem.c 16 gives a normal level), the
+// over: the DMR mic gain is 16 (it was 11; with modem_digital_mic_gain() 16 gives the usual level on air), the
 // prompts are beeps (no voice prompts here), the VOX is off, APRS beaconing is off (all 0)
 static void restore_defaults(settings_t *s)
 {
@@ -167,6 +167,19 @@ static bool aprs_ok(void)
            IN(p1 & 0x7F, 0, 90) && IN(p2 & 0x0F, 0, 9);
 }
 
+// Each nibble a step of -3 .. +3 as sign and size (tone_control.h): 0 .. 3 or 9 .. 11 (0xFF, the old padding: no)
+static bool tone_controls_ok(void)
+{
+    for (int shift = 0; shift < 8; shift += 4) {
+        int nibble = (settings.tone_controls >> shift) & 0x0F;
+
+        if ((nibble & 0x07) > 3 || nibble == 0x08) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool check_ranges(void)
 {
     settings_t defaults;
@@ -191,6 +204,7 @@ static bool check_ranges(void)
     for (int i = 0; i < 3; i++) {
         CHECK(current_index_in_trx_group_list[i], -1, INT16_MAX); // -1: not stepped (tx_target.h)
     }
+    CHECK_IF(tone_controls, tone_controls_ok());
     CHECK(current_zone, 0, 255);
     CHECK(user_power, 0, 4100);           // radio_options.c USER_POWER_MAX
     CHECK(ts_manual_override, 0, TS_OVERRIDE_BITS);

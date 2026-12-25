@@ -122,6 +122,10 @@ class Radio:
         """A text message on the channel now (DMR: to the radio / talk group dst); True: accepted"""
         return self._accepted('sms send %d %s %s' % (dst, 'group' if group else 'private', text))
 
+    def sms_call(self, call, text):
+        """A text message to a callsign (M17: '-' for all; APRS on an FM channel with APRS); True: accepted"""
+        return self._accepted('sms call %s %s' % (call, text))
+
     def data(self, ms, fail=False):
         """A test data burst through the radio task (no DMR engine, no RF): sent for ms, or failing; True: accepted"""
         return self._accepted('data %d%s' % (ms, ' fail' if fail else ''))

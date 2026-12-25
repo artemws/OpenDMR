@@ -42,13 +42,29 @@
 
 // The characters of each key, in tapping order (io/keyboard.c)
 static const char *const tap_map[] = {
-    "0 ",      "1.!,@-:?()~/[]#<>=*+$%'`&|_^{}",
+    "0 ",      "1.-,!@:?()~/[]#<>=*+$%'`&|_^{}",
     "abc2ABC", "def3DEF",
     "ghi4GHI", "jkl5JKL",
     "mno6MNO", "pqrs7PQRS",
     "tuv8TUV", "wxyz9WXYZ",
     "*",
 };
+// The letter sets' (a message's): 0 a space first; 1 the symbols as above; 123: the digit alone
+static const char *const lower_map[] = {" 0", NULL, "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"};
+static const char *const upper_map[] = {" 0", NULL, "ABC2", "DEF3", "GHI4", "JKL5", "MNO6", "PQRS7", "TUV8", "WXYZ9"};
+static const char digits[] = "0\0001\0002\0003\0004\0005\0006\0007\0008\0009";
+
+// The characters key taps in the entry's set
+static const char *key_chars(const text_entry_t *entry, int key)
+{
+    if ((key == TAP_KEY_STAR) || (key == 1) || (entry->set == TEXT_ENTRY_MIXED)) {
+        return ((key == 1) && (entry->set == TEXT_ENTRY_DIGITS)) ? &digits[2] : tap_map[key];
+    }
+    if (entry->set == TEXT_ENTRY_DIGITS) {
+        return &digits[key * 2];
+    }
+    return (entry->set == TEXT_ENTRY_UPPER) ? upper_map[key] : lower_map[key];
+}
 
 // Bytes of the character at pos: a GB2312 character is a lead byte from 0xA1 and one more (codeplug_text.c)
 static int char_length(const char *text, int pos)
@@ -107,6 +123,7 @@ void text_entry_start(text_entry_t *entry, char *text, int max, bool numeric)
     entry->text = text;
     entry->max = (uint8_t)max;
     entry->numeric = numeric;
+    entry->set = TEXT_ENTRY_MIXED;
     entry->tap_key = -1;
     entry->tap_index = 0;
     // At the end; a full text: on its last character, the cursor stays inside the field
@@ -126,9 +143,11 @@ void text_entry_commit(text_entry_t *entry)
 
 static void tap(text_entry_t *entry, int key)
 {
+    const char *chars = key_chars(entry, key);
+
     if (entry->tap_key == key) {
         entry->tap_index++;
-        if (tap_map[key][entry->tap_index] == 0) {
+        if (chars[entry->tap_index] == 0) {
             entry->tap_index = 0;
         }
     } else {
@@ -136,8 +155,24 @@ static void tap(text_entry_t *entry, int key)
         entry->tap_key = (int8_t)key;
         entry->tap_index = 0;
     }
-    put_char(entry, tap_map[key][entry->tap_index]);
+    put_char(entry, chars[entry->tap_index]);
+    if (chars[1] == 0) { // one character (123): taken now, the same key again types another
+        text_entry_commit(entry);
+        return;
+    }
     ui_timer_start(TEXT_ENTRY_TAP_MS);
+}
+
+void text_entry_letter_sets(text_entry_t *entry)
+{
+    entry->set = TEXT_ENTRY_LOWER;
+}
+
+const char *text_entry_set_name(const text_entry_t *entry)
+{
+    static const char *const names[] = {NULL, "abc", "ABC", "123"};
+
+    return names[(entry->set <= TEXT_ENTRY_DIGITS) ? entry->set : TEXT_ENTRY_MIXED];
 }
 
 static void move_left(text_entry_t *entry, bool delete)
@@ -172,6 +207,16 @@ static void move_right(text_entry_t *entry, bool insert)
     if (next <= (entry->max - 1)) {
         entry->pos = (uint8_t)next;
     }
+}
+
+bool text_entry_back(text_entry_t *entry)
+{
+    text_entry_commit(entry);
+    if (entry->pos == 0) {
+        return false;
+    }
+    move_left(entry, true);
+    return true;
 }
 
 static bool handle_number(text_entry_t *entry, const ui_event_t *ev)
@@ -215,6 +260,13 @@ bool text_entry_handle(text_entry_t *entry, const ui_event_t *ev)
     int key = (ev->key == UI_KEY_STAR) ? TAP_KEY_STAR : ui_key_digit(ev->key);
     bool sk2 = (ev->modifiers & UI_MODIFIER_SK2) != 0;
 
+    if ((key == TAP_KEY_STAR) && (entry->set != TEXT_ENTRY_MIXED)) { // the next letter set
+        if (ev->type == UI_EVENT_KEY_PRESS) {
+            text_entry_commit(entry);
+            entry->set = (uint8_t)((entry->set == TEXT_ENTRY_DIGITS) ? TEXT_ENTRY_LOWER : (entry->set + 1));
+        }
+        return true;
+    }
     if (key >= 0) {
         if (ev->type == UI_EVENT_KEY_PRESS) {
             tap(entry, key);

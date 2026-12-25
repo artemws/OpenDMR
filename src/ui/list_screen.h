@@ -136,6 +136,8 @@ void list_handle_back(const ui_event_t *ev);
 // The item shown on a row of LIST_VIEW_ROWS: the first item on the top row, the last on the bottom one, the selected
 // one in the middle between (the highlight moves at the ends); -1: none
 int list_row_index(int row, int32_t selected, int count);
+// The same on rows_shown rows (the menus at a larger font size: list_view_rows_shown())
+int list_row_index_n(int row, int32_t selected, int count, int rows_shown);
 // The number shown before a list's row (list_view_row_t.number, the digit keys jump to it): 1 .. LIST_NUMBER_MAX, 0
 // after them
 #define LIST_NUMBER_MAX 99

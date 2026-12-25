@@ -67,6 +67,7 @@ typedef struct {
     bool move_now;  // locked out with *, UP / DOWN or the knob: on at once, whatever the signal does
     bool stopped;   // stop mode stopped it on a signal: its card stays, UP / DOWN / the knob scan again
     uint8_t view;   // what its card showed last (scan_view_changed())
+    bool threshold; // the VFO scan's: a signal under scan_threshold() is not one (the channel scan takes any, #649)
 } scan_t;
 
 // Nuisance delete: the channels (their numbers) and VFO frequencies skipped with * while a scan stood on them; left
@@ -113,9 +114,9 @@ scan_key_t scan_key(scan_t *scan, const ui_event_t *ev);
 // The knob, as UP / DOWN: SCAN_KEY_USED (on that way now), SCAN_KEY_AGAIN, or SCAN_KEY_NONE (not scanning: the screen's)
 scan_key_t scan_rotary(scan_t *scan, int steps);
 
-// The signal threshold (dBm; 0: none): a signal weaker than it doesn't stop the scan. LEFT / RIGHT change it while the
-// scan's page shows (scan_key()), in THRESHOLD_STEP dB from SCAN_THRESHOLD_LOW (LEFT under it: none) to
-// SCAN_THRESHOLD_HIGH; kept in our options when the scan ends
+// The VFO scan's signal threshold (dBm; 0: none; scan_t.threshold): a signal weaker than it doesn't stop that scan.
+// UP / DOWN change it while the scan's page shows (vfo_screen.c), in THRESHOLD_STEP dB from SCAN_THRESHOLD_LOW (DOWN
+// under it: none) to SCAN_THRESHOLD_HIGH; kept in our options when the scan ends. The channel scan ignores it (#649)
 #define SCAN_THRESHOLD_LOW  (-130)
 #define SCAN_THRESHOLD_HIGH (-50)
 int scan_threshold(void);

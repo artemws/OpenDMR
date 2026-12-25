@@ -30,12 +30,16 @@
 #define DM32_TX_SCREEN_H
 
 #include "codeplug.h"
+#include "tx_target.h"
 
 // The transmit screen (docs/ui-design.md 5.3, uiTxScreen.c): pushed by the home screens on the PTT press, it transmits
 // until the PTT is released or the channel's timeout; or it says why it can't (Rx only, out of band, DMR).
 // label: the zone line; title: the channel or VFO name; the channel is the screen's (ui_screen_t.channel), tuned
 // first (ui_tune()).
 void tx_screen_open(const char *label, const char *title, const codeplug_channel_t *channel);
+// The same, to this DMR target (a channel of the satellite screen, #388) instead of the home screen's
+void tx_screen_open_to(const char *label, const char *title, const codeplug_channel_t *channel,
+                       const tx_target_t *target);
 
 // Sends a DTMF sequence on the radio's channel (uiUtilities.c dtmfSequencePrepare() / dtmfProcess()): transmits,
 // keys the digits with the codeplug's DTMF timing, ends by itself (RED stops it). code: 0 - 15 ("0123456789ABCD*#"),

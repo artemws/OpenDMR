@@ -42,6 +42,9 @@
 
 #define RAM_CODE    __attribute__((section(".staticcode"))) // code run from RAM
 #define FLASH_CONST __attribute__((section(".flashconst"))) // big constant data kept in the flash (fonts)
+// constant data in the firmware data in the data flash (services/fwdata.h): its address is a raw one of that flash,
+// read with fwdata_read(), never by the CPU (the fonts' accented letters)
+#define FWDATA_CONST __attribute__((section(".fwdata_glyphs")))
 
 #define REG(a) (*(volatile uint32_t *)(a))
 

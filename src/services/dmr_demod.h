@@ -26,9 +26,9 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// DMR 4FSK demodulation from the FM discriminator at 8 kHz (the HR_C7000's recording, as NXDN's and M17's): the bursts
-// of the TDMA time line, 30 ms each, out as bits for dmr_l2.c. No OS, no hardware, all integer; also built on the PC
-// (dmr_soft/c).
+// DMR 4FSK demodulation from the FM discriminator at 19.2 kHz (the HR_C7000's recording, p25_phy.c AFREC_19K2, as the
+// other software receivers'): the bursts of the TDMA time line, 30 ms each, out as bits for dmr_l2.c. No OS, no
+// hardware, all integer; also built on the PC (dmr_soft/c).
 #ifndef DMR_DEMOD_H
 #define DMR_DEMOD_H
 
@@ -38,7 +38,7 @@
 #include "fsk4.h"
 #include "dmr_l2.h"
 
-#define DMR_DEMOD_RING 2048 // samples kept (256 ms; a burst's slot is 240)
+#define DMR_DEMOD_RING 2048 // samples kept (107 ms; a burst's slot is 576)
 
 typedef struct {
     uint8_t bits[DMR_BURST_BYTES]; // the burst (dmr_l2.h)
@@ -54,11 +54,11 @@ typedef void (*dmr_demod_cb)(void *ctx, const dmr_burst_t *b);
 
 // Times in samples Q12
 typedef struct {
-    int32_t hist[FSK4_RRC_TAPS];
+    int16_t hist[2 * FSK4_RRC_TAPS];
     fsk4_fir rrc;
-    int32_t buf[DMR_DEMOD_RING];
+    int16_t buf[DMR_DEMOD_RING];
     fsk4_ring x;               // the filtered samples
-    uint32_t signs[DMR_DEMOD_RING / 32]; // each sample above dc_slow or not (bit n % RING): hunting's first look
+    uint32_t signs[DMR_DEMOD_RING / 32]; // each sample above dc_slow or not (fsk4_sign_put()): hunting's first look
     int32_t dc_slow;           // the long-term mean, Q8
     int32_t hunt_t;            // hunting: the next sync start time to try
     bool cand;                 // hunting: the best sync found among those close together
@@ -77,5 +77,7 @@ typedef struct {
 
 void dmr_demod_init(dmr_demod *d, dmr_demod_cb cb, void *ctx);
 void dmr_demod_samples(dmr_demod *d, const int16_t *x, int count);
+// the same samples through fsk4_rrc_4800 already (the mode identification's, shared)
+void dmr_demod_filtered(dmr_demod *d, const int16_t *y, int count);
 
 #endif

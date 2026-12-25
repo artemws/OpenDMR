@@ -49,6 +49,7 @@
 #include "tx_screen.h"
 #include "aprs.h"
 #include "lock_screen.h"
+#include "extra_options.h"
 
 // The card style (widgets.h), as the caller's card (qso_panel.c) but for the transmission: the label on the header
 // line, a card with the transmit colour's edge (the title large, the frequency under it), a chip under it (the TG or
@@ -64,6 +65,7 @@
 #define TIMER_Y       180
 #define TIMER_BAR_Y   240
 #define TIMER_BAR_H   8
+#define POSITION_Y    250 // the own GPS position (Display options), under the timer bar
 // The refused page, no cards: the reason large in the warning (or transmit) colour, the hint under it, a separator,
 // then what was to be transmitted (the title, the frequency)
 #define REFUSED_RIGHT      (FB_WIDTH - WIDGET_SAFE)
@@ -117,14 +119,24 @@ static struct {
 #define DTMF_STAR 14
 #define DTMF_HASH 15
 
-void tx_screen_open(const char *label, const char *title, const codeplug_channel_t *channel)
+void tx_screen_open_to(const char *label, const char *title, const codeplug_channel_t *channel,
+                       const tx_target_t *target)
 {
     ui_tune(); // the channel of the screen the PTT was pressed on, now: enter() checks it, then it transmits on it
     snprintf(tx.label, sizeof(tx.label), "%s", label ? label : "");
     snprintf(tx.title, sizeof(tx.title), "%s", title ? title : "");
     memcpy(&tx.channel, channel, sizeof(tx.channel));
-    tx_target_get(&tx.channel, &tx.target); // from the screen the PTT was pressed on
+    if (target) {
+        memcpy(&tx.target, target, sizeof(tx.target));
+    } else {
+        tx_target_get(&tx.channel, &tx.target); // from the screen the PTT was pressed on
+    }
     ui_push(&tx_screen, (void *)&tx);
+}
+
+void tx_screen_open(const char *label, const char *title, const codeplug_channel_t *channel)
+{
+    tx_screen_open_to(label, title, channel, NULL);
 }
 
 static uint32_t elapsed_s(void)
@@ -235,17 +247,21 @@ static bool dmr(void)
     return (tx.channel.mode == CODEPLUG_MODE_DMR);
 }
 
-// The first event after the push: the screen is on the display, now transmit (DMR direct mode: after the start beep;
+// The first event after the push: the screen is on the display, now transmit (DMR direct mode and the other digital
+// modes: after the start beep / talk permit tone;
 // repeater mode: the beep once the repeater answers, before the voice, as the stock firmware's TX permit tone: #579)
 static void start(void)
 {
-    bool beep = (tx.state == TX_STARTING) && dmr() && (settings.beep_options & BEEP_DMR_TX_START) &&
-                (settings.audio_prompt_mode != SOUND_PROMPT_SILENT);
+    // the user's talk permit tone in any digital mode (#364), else the DMR start beep
+    const int16_t *melody = (tx.state != TX_STARTING) ? NULL
+                          : sound_tx_start(dmr() && (settings.beep_options & BEEP_DMR_TX_START),
+                                           codeplug_mode_is_digital(tx.channel.mode) && !sequence.length);
+    bool beep = (melody != NULL);
     bool repeater = dmr() && dmr_repeater_mode();
 
     dmr_repeater_answer_beep(beep && repeater);
     if (beep && !repeater) {
-        sound_play(SOUND_DMR_TX_START);
+        sound_play(melody);
         tx.state = TX_BEEPING;
         ui_timer_start(BEEP_POLL_MS);
         return;
@@ -527,6 +543,9 @@ static void draw_refused(void)
     } else if (tx.refused == RADIO_TX_NO_CALLSIGN) {
         snprintf(big, sizeof(big), "%s", text(TEXT_NO_CALLSIGN));
         hint = text(TEXT_UI_NO_CALLSIGN_HINT);
+    } else if (tx.refused == RADIO_TX_NO_FWDATA) {
+        snprintf(big, sizeof(big), "%s", text(TEXT_NO_FWDATA));
+        hint = text(TEXT_UI_NO_FWDATA_HINT);
     } else {
         snprintf(big, sizeof(big), "%s", text(TEXT_OUT_OF_BAND));
         hint = text(TEXT_UI_OUT_OF_BAND_HINT);
@@ -631,6 +650,9 @@ static void draw(void)
         chip_add(ICONS_COUNT, cc, THEME_COLOUR_TEXT_DIM, false);
     }
     draw_timer();
+    if (extra_option(EXTRA_OPTION_OWN_POSITION)) {
+        own_position_draw(POSITION_Y, OWN_POSITION_ROW_H, &font_roboto20); // the own GPS position, to read it out (#681)
+    }
     draw_bottom();
 }
 

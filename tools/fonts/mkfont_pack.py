@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Builds the font files the CPS writes to the DM-32 (docs/i18n.en.md 2): the glyphs the firmware's own Roboto fonts
 (ASCII, Latin-1) do not have. Today one, "cjk", from Noto Sans SC (OFL):
-  17 px      all of GB2312 (6763 hanzi, 682 symbols), for the text lines; Medium: Regular's one-pixel strokes
-             looked faint and blurred on the radio
-  24 px and 32 px bold the 3755 common hanzi (GB2312 level 1) and the symbols, for the large names (24 px: a dual
-  watch path's); the others fall back to 17 px
-  and the GB2312 to Unicode table for the names in the codeplug. About 3.75 MB.
+  17 px      all of GB2312 (6763 hanzi, 682 symbols), for the text lines and as the fallback of every size; Medium:
+             Regular's one-pixel strokes looked faint and blurred on the radio
+  20 px      the 3755 most used hanzi (han_frequency.txt) and the Chinese punctuation (GB2312 rows 1 and 3), Medium:
+             the 20 and 22 px text (the Large menu lists)
+  24 px bold the same, for the names (a dual watch path's, the channel grid's)
+  32 px bold the 2500 most used and the punctuation, for the large names: a name with another character is drawn
+             a size smaller (the firmware's fallback, font_cjk.c)
+  and the GB2312 to Unicode table for the names in the codeplug. About 3.9 MB: the rest of the font area is left for
+  the characters the CPS adds in the larger sizes.
 
   py tools/fonts/mkfont_pack.py   -> tools/fonts/build/cjk.bin, written to the radio by the CPS (Languages page)
 
@@ -130,15 +134,32 @@ def write_file(file_name, pack_name, language, body, entries, table):
     print('%s: %d bytes (%.2f MB)' % (path, len(header) + len(body), (len(header) + len(body)) / 1048576))
 
 
+COMMON = 3755    # the hanzi of the 20 and 24 px fonts: as many as GB2312 level 1, by use
+COMMON_32 = 2500 # of the 32 px one
+
+
+def by_use(table):
+    """The GB2312 hanzi, most used first (han_frequency.txt)"""
+    han = set(c for i, c in enumerate(table) if c and ((i // 94) + 0xA1) >= 0xB0)
+    with open(os.path.join(HERE, 'han_frequency.txt'), encoding='utf-8') as f:
+        order = [ord(ch) for line in f if not line.startswith('#') for ch in line.strip()]
+    assert sorted(order) == sorted(han), 'han_frequency.txt: not the GB2312 hanzi'
+    return order
+
+
 def main():
     os.makedirs(BUILD, exist_ok=True)
     table = gb2312_table()
     all_codes = sorted(set(c for c in table if c))
-    # GB2312 level 1: rows 0xB0 - 0xD7 (the symbols are rows 0xA1 - 0xA9)
-    common = sorted(set(c for i, c in enumerate(table) if c and ((i // 94) + 0xA1) < 0xD8))
+    order = by_use(table)
+    # the Chinese punctuation and the full width ASCII: GB2312 rows 0xA1 and 0xA3
+    punctuation = set(c for i, c in enumerate(table) if c and ((i // 94) + 0xA1) in (0xA1, 0xA3))
+    common = sorted(punctuation | set(order[:COMMON]))
+    common_32 = sorted(punctuation | set(order[:COMMON_32]))
     body = bytearray()
     entries = []
-    for size, weight, codes in ((17, 'Medium', all_codes), (24, 'Bold', common), (32, 'Bold', common)):
+    for size, weight, codes in ((17, 'Medium', all_codes), (20, 'Medium', common), (24, 'Bold', common),
+                                (32, 'Bold', common_32)):
         data = build_font(size, weight, codes)
         entries.append((HEADER_SIZE + len(body), len(codes), size, weight == 'Bold'))
         body += data

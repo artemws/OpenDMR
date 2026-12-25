@@ -1,13 +1,13 @@
-// src/services/m17_demod.c and m17_core.c on raw 16-bit 8 kHz discriminator samples (PC test):
+// src/services/m17_demod_fast.c and m17_core.c on raw 16-bit 19.2 kHz discriminator samples (PC test):
 //   m17_demod_test in.raw [out.c2]
 #include <stdio.h>
 #include <string.h>
 
 #include "m17_core.h"
-#include "m17_demod.h"
+#include "m17_demod_fast.h"
 
 static m17_rx rx;
-static m17_demod dm;
+static m17_fast dm;
 static FILE *out, *metrics; // metrics: a byte a stream frame (argv[3])
 static unsigned streams, metric_sum, metric_max, lsfs, eots, losts;
 static long dibits;
@@ -68,17 +68,16 @@ int main(int argc, char **argv)
         return 1;
     }
     m17_rx_init(&rx);
-    m17_demod_init(&dm, on_dibit, NULL);
+    m17_fast_init(&dm, on_dibit, NULL);
     int16_t buf[256];
     size_t n;
     while ((n = fread(buf, 2, 256, in)) > 0) {
-        m17_demod_samples(&dm, buf, (int)n);
+        m17_fast_samples(&dm, buf, (int)n);
     }
-    printf("syncs %u resyncs %u lost %u eots %u | frames: lsf %u, stream %u (metric mean %.2f, max %u), core eot %u, "
-           "lich ok %u bad %u, dibits %ld, last sync err %.2f, gain %.1f a symbol level\n",
-           dm.syncs, dm.resyncs, dm.lost, dm.eots, lsfs, streams, streams ? (double)metric_sum / streams : 0.0,
-           metric_max, eots, rx.lich_ok, rx.lich_bad, dibits, dm.last_err / 256.0,
-           streams ? gain_sum / streams : 0.0);
+    printf("syncs %u moves %u lost %u eots %u | frames: lsf %u, stream %u (metric mean %.2f, max %u), core eot %u, "
+           "lich ok %u bad %u, dibits %ld, gain %.1f a symbol level\n",
+           dm.syncs, dm.moves, dm.lost, dm.eots, lsfs, streams, streams ? (double)metric_sum / streams : 0.0,
+           metric_max, eots, rx.lich_ok, rx.lich_bad, dibits, streams ? gain_sum / streams : 0.0);
     if (out) {
         fclose(out);
     }

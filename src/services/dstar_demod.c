@@ -27,7 +27,7 @@
  */
 
 /*
- * OpenDMR, service: D-STAR GMSK demodulation (dstar_demod.h). Model: dstar/py/gmsk8k.py.
+ * OpenDMR, service: D-STAR GMSK demodulation (dstar_demod.h) at 19.2 kHz (first at 8 kHz: dstar/py/gmsk8k.py).
  */
 
 #include <string.h>
@@ -40,10 +40,9 @@
 #define FRAME_SYNC 0x557650u // the bit sync's last 9 bits (010101010) + the frame sync 111011001010000
 #define MASK       0xFFFFFFu
 
-// x3 interpolation low pass (cut-off 3.4 kHz at 24 kHz, Hamming window), Q15: output 3n + k is
-// sum_j H[k + 3 j] x[n - j]
-static const int16_t H[24] = {-158, 23,     399,    798,    525,   -1026, -3198, -3672, 189,  8910,  19522, 26841,
-                              26841, 19522, 8910, 189, -3672, -3198, -1026, 525,   798,   399,   23,    -158};
+// the low-pass: a Hamming-windowed sinc at 3 kHz, Q14, sum 16384 (the first half and the middle; 3 kHz against 2.6
+// and 3.4: the fewest bit errors on recordings with noise added, dstar/README.md)
+static const int16_t LP[DSTAR_LP_TAPS / 2 + 1] = {-16, 33, 109, 112, -132, -552, -629, 275, 2197, 4237, 5116};
 
 static int popcount24(uint32_t v)
 {
@@ -68,6 +67,7 @@ static int match(uint32_t r)
 void dstar_demod_init(dstar_demod *d, dstar_demod_cb cb, void *ctx)
 {
     memset(d, 0, sizeof(*d));
+    fsk4_fir_init(&d->lp, LP, d->hist, DSTAR_LP_TAPS, 14);
     d->cb = cb;
     d->ctx = ctx;
 }
@@ -78,7 +78,7 @@ static void out(dstar_demod *d, int bit)
     d->cb(d->ctx, bit);
 }
 
-// the sync seen first at run_n0, 4 samples later: its centre m, the decisions moved there
+// the sync seen first at run_n0, a bit later: its centre m, the decisions moved there
 static void judge(dstar_demod *d)
 {
     int k = 0;
@@ -86,7 +86,7 @@ static void judge(dstar_demod *d)
         k++;
     }
     uint32_t m = d->run_n0 + (uint32_t)((k - 1) / 2);
-    uint32_t r = d->reg[m % 5]; // its newest bit is sample m's
+    uint32_t r = d->reg[m % DSTAR_SPB]; // its newest bit is sample m's
     d->judging = false;
     if (!d->locked) {
         for (int i = 23; i >= 0; i--) {
@@ -94,17 +94,19 @@ static void judge(dstar_demod *d)
         }
         d->locked = true;
     } else {
-        int32_t from_last = (int32_t)(d->last - m), from_next = (int32_t)(d->next - m);
-        if ((from_last > 2) || (from_last < -2)) { // the sync's last bit not decided yet
-            if ((from_next > 2) || (from_next < -2)) {
-                return; // not where our bits are: ignored
+        // within half a bit of the last decision (-2 .. 1 samples): the sync's last bit decided already; of the next:
+        // decided now; else not where our bits are: ignored
+        int32_t from_last = (int32_t)(m - d->last), from_next = (int32_t)(m - d->next);
+        if ((from_last < -DSTAR_SPB / 2) || (from_last >= DSTAR_SPB / 2)) {
+            if ((from_next < -DSTAR_SPB / 2) || (from_next >= DSTAR_SPB / 2)) {
+                return;
             }
             out(d, (int)(r & 1));
         }
     }
     d->syncs++;
     d->last = m;
-    d->next = m + 5;
+    d->next = m + DSTAR_SPB;
     d->since_sync = 0;
 }
 
@@ -113,7 +115,7 @@ static void sample(dstar_demod *d, int32_t v)
     d->dc += v - (d->dc >> 11);
     int b = (v * 2048) > d->dc;
     uint32_t n = d->n;
-    uint32_t p = n % 5;
+    uint32_t p = n % DSTAR_SPB;
     d->reg[p] = ((d->reg[p] << 1) | (uint32_t)b) & MASK;
     int kind = match(d->reg[p]);
     if (!d->judging) {
@@ -123,20 +125,20 @@ static void sample(dstar_demod *d, int32_t v)
             d->run_kind = (uint8_t)kind;
             d->run_mask = 1;
         }
-    } else if ((n - d->run_n0 < 5) && (kind == d->run_kind)) {
+    } else if ((n - d->run_n0 < DSTAR_SPB) && (kind == d->run_kind)) {
         d->run_mask |= (uint8_t)(1u << (n - d->run_n0));
     }
     if (d->locked && (n == d->next)) {
         out(d, b);
         d->last = n;
-        d->next = n + 5;
+        d->next = n + DSTAR_SPB;
         if (++d->since_sync > LOST_SYNCS * 21 * 96 + 96) {
             d->locked = false;
             d->lost++;
             d->cb(d->ctx, DSTAR_DEMOD_LOST);
         }
     }
-    if (d->judging && (n - d->run_n0 == 4)) {
+    if (d->judging && (n - d->run_n0 == DSTAR_SPB - 1)) {
         judge(d);
     }
     d->n = n + 1;
@@ -145,14 +147,6 @@ static void sample(dstar_demod *d, int32_t v)
 void dstar_demod_samples(dstar_demod *d, const int16_t *x, int count)
 {
     for (int i = 0; i < count; i++) {
-        memmove(&d->x[1], &d->x[0], sizeof(d->x) - sizeof(d->x[0]));
-        d->x[0] = x[i];
-        for (int k = 0; k < 3; k++) {
-            int32_t s = 0;
-            for (int j = 0; j < 8; j++) {
-                s += H[k + 3 * j] * d->x[j];
-            }
-            sample(d, s >> 15);
-        }
+        sample(d, fsk4_fir_step(&d->lp, x[i]));
     }
 }

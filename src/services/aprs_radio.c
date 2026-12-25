@@ -50,10 +50,12 @@
 #include "afrx.h"
 #include "systime.h"
 #include "aprs_radio.h"
+#include "sstv_rx.h"
 #include "p25_phy.h"
 #include "vocoder.h"
 #include "voice_play.h"
 #include "extra_options.h"
+#include "tone_control.h"
 
 #define OVERLAY_BSS __attribute__((section(".aprs_bss"))) // the overlay RAM (ckcpu.ld .aprs_rx), not zeroed
 
@@ -114,6 +116,9 @@ static const int16_t TW_SIN[NR_N / 2] = {
     -23170, -20787, -18204, -15446, -12539, -9512, -6393, -3212};
 
 static int16_t pcm[PCM_FRAMES * FRAME] OVERLAY_BSS;
+static volatile bool decode; // the APRS frames looked for (an APRS channel, asked), not only FM played (#580)
+static bool nr_on;           // the played FM's noise reduced (the option, at the start)
+
 static struct {
     int16_t in[NR_N];         // the last frame's second half, then the next hop's samples
     uint16_t fill;            // samples of the next hop so far
@@ -371,6 +376,12 @@ static void reduce(void)
 
 static void play(const int16_t *x, int n)
 {
+    if (!nr_on) { // played for the bass and treble only (voice_play.c applies them): as recorded
+        for (int i = 0; i < n; i++) {
+            play_sample(x[i]);
+        }
+        return;
+    }
     for (int i = 0; i < n; i++) {
         pl.in[NR_HOP + pl.fill++] = x[i];
         if (pl.fill == NR_HOP) {
@@ -394,12 +405,16 @@ static void rx_init(void)
     aprs_demod_init(&demod, heard, NULL);
     aprs_radio_heard_n = 0;
     play_init();
+    sstv_rx_start();
 }
 
 static void samples(int16_t *x, int n)
 {
-    aprs_demod_samples(&demod, x, n);
-    aprs_radio_stats.crc_errors = demod.crc_errors;
+    if (decode) {
+        aprs_demod_samples(&demod, x, n);
+        aprs_radio_stats.crc_errors = demod.crc_errors;
+    }
+    sstv_rx_samples(x, n);
     if (aprs_radio_tap_arm == 1) { // armed: from these samples on
         aprs_radio_tap_n = 0;
         aprs_radio_tap_arm = 2;
@@ -420,12 +435,19 @@ static void samples(int16_t *x, int n)
     }
 }
 
+// the recording's samples until the task reads them (p25_phy.c afrec_ring(): the 1 ms tick writes)
+#define REC_RING 1024
+static int16_t rec_ring[REC_RING] OVERLAY_BSS;
+
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT,
     .overlay = OVERLAY_APRS,
-    .read_parts = true, // a few samples every 1 ms: the CPU's current even, its whine in the speaker low (radio_rx.c)
+    .rate = AFREC_8K, // the recording resampled to 8 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .rx_init = rx_init,
     .samples = samples,
+    .end_call = sstv_rx_stop, // the task done with the overlay: the images' rest into the flash before it is another's
     .stats = {
         .halves = &aprs_radio_stats.halves,
         .missed = &aprs_radio_stats.missed_halves,
@@ -435,10 +457,18 @@ static const afrx_ops_t ops = {
 
 static bool play_on; // the speaker's FM played from here while running (aprs_radio_start(), aprs_radio_play())
 
-bool aprs_radio_start(bool speaker)
+// The speaker's FM played from here: its noise reduced (the option), or the bass and treble set (#580)
+static bool play_wanted(void)
+{
+    return aprs_radio_denoise_wanted() || tone_control_on();
+}
+
+bool aprs_radio_start(bool speaker, bool frames)
 {
     aprs_radio_tap_arm = 0;
-    play_on = aprs_radio_denoise_wanted();
+    decode = frames;
+    nr_on = aprs_radio_denoise_wanted();
+    play_on = play_wanted();
     if (!afrx_start(&ops)) {
         return false;
     }
@@ -470,9 +500,14 @@ bool aprs_radio_denoise_wanted(void)
     return (aprs_radio_denoise != 0) && !extra_option(EXTRA_OPTION_APRS_DENOISE_OFF);
 }
 
+void aprs_radio_decode(bool frames)
+{
+    decode = frames;
+}
+
 bool aprs_radio_denoise_changed(void)
 {
-    return afrx_running(&ops) && (play_on != aprs_radio_denoise_wanted());
+    return afrx_running(&ops) && ((play_on != play_wanted()) || (nr_on != aprs_radio_denoise_wanted()));
 }
 
 bool aprs_radio_playing(void)

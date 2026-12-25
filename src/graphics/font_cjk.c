@@ -260,52 +260,64 @@ static bool lookup(uint8_t font, uint16_t code, font_cjk_glyph_t *glyph)
     return entry->found;
 }
 
-// The glyph in one file: the size that suits the built-in font first (the largest not over its size; none: the
-// smallest), then its other sizes. A file without a size (an older one without 24 px): the next smaller one
-static bool file_glyph(const font_file_t *f, uint16_t code, uint8_t ascent, font_cjk_glyph_t *glyph)
+// The glyph of one size, in any file: the current language's file first (Chinese and Japanese draw the same Han code
+// points differently), then the others in the directory's order (a file the CPS adds with the characters the main one
+// has only in a smaller size, docs/i18n.en.md)
+static bool size_glyph(uint8_t size, uint16_t code, font_cjk_glyph_t *glyph)
 {
-    int limit = ascent + SIZE_OVER_ASCENT;
-    int best = -1;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < file_count; i++) {
+            const font_file_t *f = &files[i];
 
-    for (int i = f->first_font; i < (f->first_font + f->font_count); i++) {
-        bool fits = (fonts[i].size <= limit);
-        bool best_fits = (best >= 0) && (fonts[best].size <= limit);
-
-        if ((best < 0) || (fits && (!best_fits || (fonts[i].size > fonts[best].size))) ||
-            (!fits && !best_fits && (fonts[i].size < fonts[best].size))) {
-            best = i;
-        }
-    }
-    if (best < 0) {
-        return false;
-    }
-    if (lookup((uint8_t)best, code, glyph)) {
-        return true;
-    }
-    for (int i = f->first_font; i < (f->first_font + f->font_count); i++) {
-        if ((i != best) && lookup((uint8_t)i, code, glyph)) {
-            return true;
+            if ((pass == 0) != (i == preferred)) {
+                continue;
+            }
+            for (int k = f->first_font; k < (f->first_font + f->font_count); k++) {
+                if ((fonts[k].size == size) && lookup((uint8_t)k, code, glyph)) {
+                    return true;
+                }
+            }
         }
     }
     return false;
 }
 
+// The next size to try after `after` (0: the first): the sizes up to the limit from the largest down, then the
+// larger ones from the smallest up; 0: none left
+static uint8_t next_size(uint8_t after, int limit)
+{
+    uint8_t below = 0; // the largest size under `after` within the limit
+    uint8_t above = 0; // the smallest size over the limit, past `after`
+
+    for (int k = 0; k < font_count; k++) {
+        uint8_t size = fonts[k].size;
+
+        if (size <= limit) {
+            if (((after == 0) || ((after <= limit) && (size < after))) && (size > below)) {
+                below = size;
+            }
+        } else if (((after <= limit) || (size > after)) && ((above == 0) || (size < above))) {
+            above = size;
+        }
+    }
+    return (below != 0) ? below : above;
+}
+
 bool font_cjk_get_glyph(uint32_t code, uint8_t ascent, font_cjk_glyph_t *glyph)
 {
+    int limit = ascent + SIZE_OVER_ASCENT;
+
     if ((code > 0xFFFF) || !read_directory()) {
         return false;
     }
 
-    // The current language's font first: Chinese and Japanese draw the same Han code points differently
-    if ((preferred >= 0) && file_glyph(&files[preferred], (uint16_t)code, ascent, glyph)) {
-        return true;
-    }
-    for (int i = 0; i < file_count; i++) {
-        if ((i != preferred) && file_glyph(&files[i], (uint16_t)code, ascent, glyph)) {
+    // The size that suits the built-in font (the largest not over its size), else the next smaller one that has the
+    // character (the 24 and 32 px ones have the common characters only, 17 px all), else a larger one
+    for (uint8_t size = next_size(0, limit); size != 0; size = next_size(size, limit)) {
+        if (size_glyph(size, (uint16_t)code, glyph)) {
             return true;
         }
     }
-
     return false;
 }
 
@@ -457,6 +469,27 @@ void font_cjk_draw_glyph(int32_t x, int32_t baseline, const font_cjk_glyph_t *gl
         }
     }
     reader_close(&reader, glyph->bitmap, left == 0);
+}
+
+void font_cjk_draw_levels(int32_t x0, int32_t y0, uint32_t bitmap, uint8_t width, uint8_t height, uint16_t colour)
+{
+    bitmap_reader_t reader;
+    uint8_t row[(255 + 1) / 2];
+    int32_t stride = (width + 1) / 2;
+    int32_t top = fb_window_top();
+    int32_t bottom = fb_window_bottom();
+    int32_t y = 0;
+
+    reader_open(&reader, bitmap);
+    for (; (y < height) && ((y0 + y) < bottom); y++) { // the rows under the window: not needed
+        for (int32_t i = 0; i < stride; i++) {
+            row[i] = next_byte(&reader);
+        }
+        if ((y0 + y) >= top) {
+            fb_draw_levels(x0, y0 + y, row, width, 1, colour);
+        }
+    }
+    reader_close(&reader, bitmap, y == height);
 }
 
 uint16_t font_cjk_gb2312_to_unicode(uint8_t high, uint8_t low)

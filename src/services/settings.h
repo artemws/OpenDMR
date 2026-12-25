@@ -94,6 +94,8 @@ typedef struct {
     uint8_t keypad_timer_repeat;
     uint8_t autolock_timer; // minutes
     uint8_t gps;
+    uint8_t tone_controls; // bass (bits 3:0) and treble (7:4), signed steps of 2 dB (tone_control.h); the
+                           // main firmware's padding byte, 0 there
 } settings_t;
 
 extern settings_t settings;

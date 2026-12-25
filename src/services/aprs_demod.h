@@ -28,7 +28,8 @@
 
 // AFSK 1200 (Bell 202) AX.25 frames from the FM discriminator at 8 kHz (the HR_C7000's recording, as the other
 // software receivers): mark 1200 Hz, space 2200 Hz; NRZI, HDLC flags, bit stuffing, FCS CRC-16/X.25. No OS, no
-// hardware, all integer; also built on the PC (tools/aprs/c). Model: tools/aprs/afsk_demod.py (the same steps).
+// hardware, all integer; also built on the PC (tools/aprs/c). Model: tools/aprs/afsk_demod.py (the same steps, but its
+// bit clock has no rate tracking: the sender's bit rate a few % off is followed here only).
 #ifndef APRS_DEMOD_H
 #define APRS_DEMOD_H
 
@@ -46,6 +47,7 @@ typedef void (*aprs_demod_cb)(void *ctx, const uint8_t *frame, int length);
 // receiver's filters tilt the two tones), a bit clock on its decisions, its own HDLC.
 typedef struct {
     uint32_t phase;     // the bit clock: 2^32 a bit, tone changes pulled to 0, the bit read at 2^31
+    int32_t step;       // the bit clock's rate against 1200 Bd: the sender's own (a few % off), learnt on the changes
     bool sign;          // the last decision (mark)
     bool tone;          // the tone read at the last bit's middle
     uint8_t ones;       // 1s in a row

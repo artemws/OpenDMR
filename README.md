@@ -10,7 +10,7 @@
 - DMR 用我们自己的 AMBE+2 兼容声码器（子模块 `vocoder/`），P25 用我们自己的 IMBE 声码器和空中接口（子模块 `p25/`），
   **不含任何原厂代码**。
 
-功能：DMR / FM / **P25**（Phase 1 直通组呼）/ **NXDN**（NXDN48 直通组呼和个呼）/ **M17** / **YSF**（System Fusion DN 直通）/ **D-STAR** 收发、信道和 VFO、扫描、双守、联系人、最近通话、FM 收音机、GPS、APRS 信标、业余卫星过境、
+功能：DMR / FM / **P25**（Phase 1 直通组呼）/ **NXDN**（NXDN48 直通组呼和个呼）/ **M17** / **YSF**（System Fusion DN 直通）/ **D-STAR** 收发、信道和 VFO、扫描、双守、联系人、最近通话、FM 收音机、GPS、APRS 信标、业余卫星过境、SSTV 图片收发（14 种模式，可从卫星过境进入）、
 DMR 热点（MMDVM）、VOX、可自定义的按键……见 [使用说明书](docs/manual.md)。
 
 <p align="center">
@@ -21,7 +21,7 @@ DMR 热点（MMDVM）、VOX、可自定义的按键……见 [使用说明书](d
 <p align="center">
   <img src="docs/manual/zh/dual-watch.png" width="240" alt="双守">
   <img src="docs/manual/zh/gps.png" width="240" alt="GPS">
-  <img src="docs/manual/zh/fm-radio.png" width="240" alt="FM 收音机">
+  <img src="docs/manual/zh/sstv.png" width="240" alt="SSTV">
 </p>
 
 > ⚠️ **刷机有变砖风险，后果自负。刷任何东西之前，务必先把两颗 SPI Flash 完整备份下来**（[安装手册](docs/installation.md) 第 2 节）。
@@ -49,6 +49,7 @@ DMR 热点（MMDVM）、VOX、可自定义的按键……见 [使用说明书](d
 | `tools/fonts/` | 字体转换（`mkfont.py`）、字库文件（`mkfont_pack.py` → `build/cjk.bin`，由 CPS 写入电台；和各语言一起发布在 [opendmr-languages](https://github.com/va3bpf/opendmr-languages)） |
 | `tools/text/` | 界面文字表的生成脚本和原始语言文件（来自 OpenGD77） |
 | `tools/satellite/` | 业余卫星轨道根数写入（`write_keps.py`） |
+| `tools/sstv/` | SSTV 测试工具：生成测试图信号（`sstv_gen.py`）、用 HackRF 发射（`sstv_hackrf.py`）、经编程线读写电台里的图（`sstv_slot.py`）、在电脑上检查解码器（`sstv_c_check.py`） |
 | `tools/ids/` | 带地址的 DMR ID 数据库（`id_db.py`：从 RadioID 名单生成、经编程线写入；固件内置的国家表） |
 | `tools/release/` | 发布脚本 `make_release.py` |
 

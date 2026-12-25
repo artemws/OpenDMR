@@ -43,6 +43,7 @@
 #include "flash.h"
 #include "settings.h"
 #include "custom_data.h"
+#include "codeplug.h"
 #include "satellite.h"
 
 /* The codeplug's custom data */
@@ -59,6 +60,7 @@
 #define RECORD_TX2        64
 #define RECORD_RX3        68
 #define RECORD_TX3        72
+#define RECORD_DIGITAL    76 // the voice frequencies' digital mode (codeplug_mode_t), else FM (0, 0xFF: none)
 #define TLE1_CHARACTERS   24
 #define TLE2_CHARACTERS   56
 
@@ -121,6 +123,7 @@ typedef struct {
     keps_t keps;
     satellite_freq_t freqs[SATELLITE_FREQS];
     satellite_pass_t passes[SATELLITE_PASSES];
+    uint8_t digital_mode; // CODEPLUG_MODE_FM: none
     uint8_t pass_count;
     bool done; // no more passes to look for until one is over
 } satellite_t;
@@ -384,6 +387,15 @@ static uint32_t le32(const uint8_t *p)
     return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+// The digital modes a satellite's voice frequencies may be marked with (the CPS); anything else FM
+static uint8_t digital_mode(uint8_t stored)
+{
+    return ((stored == CODEPLUG_MODE_DMR) || (stored == CODEPLUG_MODE_P25) || (stored == CODEPLUG_MODE_YSF) ||
+            (stored == CODEPLUG_MODE_DSTAR))
+               ? stored
+               : CODEPLUG_MODE_FM;
+}
+
 int satellite_load(void)
 {
     static uint8_t record[RECORD_SIZE]; // not on the UI task stack
@@ -419,6 +431,7 @@ int satellite_load(void)
             stale = true;
             memcpy(s, &fresh, sizeof(*s));
         }
+        s->digital_mode = digital_mode(record[RECORD_DIGITAL]); // no part of the passes
         count++;
     }
     stale = stale || (count != before);
@@ -438,6 +451,11 @@ const char *satellite_name(int sat)
 const satellite_freq_t *satellite_freq(int sat, satellite_freq_kind_t kind)
 {
     return &satellites[sat].freqs[kind];
+}
+
+uint8_t satellite_digital_mode(int sat)
+{
+    return ((sat >= 0) && (sat < count)) ? satellites[sat].digital_mode : CODEPLUG_MODE_FM;
 }
 
 /* Observer */

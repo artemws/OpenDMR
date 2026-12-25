@@ -38,12 +38,13 @@
 #include "ysf_radio.h"
 #include "dstar_radio.h"
 #include "mdc_rx.h"
+#include "tetra_radio.h"
 
 // The DMR caller on the channel and VFO screens (docs/ui-design.md 5.3, uiUtilities.c renderQSODataDM32()): the channel
 // (or VFO) name and the caller's ID, the callsign large (the ID when not known), the name, the city and state, the
 // country, the position, the talk group (or whom a private call is for), the S meter, the bottom bar as the screen's
-// (the mode, the power, the bandwidth); the timeslot and the channel's colour code in the status bar
-void qso_panel_draw(const dmr_call_t *call, const char *channel_name, uint8_t colour_code, const char *power);
+// (the mode, the power, the bandwidth); the timeslot and the colour code the call came on in the status bar
+void qso_panel_draw(const dmr_call_t *call, const char *channel_name, const char *power);
 // A P25 caller the same way: "P25" in the bottom bar, the NAC of the call in the status bar (no timeslot)
 void qso_panel_draw_p25(const p25_call_t *call, const char *channel_name, const char *power);
 // An NXDN caller: "NXDN" in the bottom bar, the RAN of the call in the status bar
@@ -58,6 +59,9 @@ void qso_panel_draw_dstar(const dstar_call_t *call, const char *channel_name, co
 // An MDC1200 caller on FM (#472): its unit ID large (a private contact's name with that number instead), "MDC1200"
 // (and the ID under a name) below it, "FM" in the bottom bar
 void qso_panel_draw_mdc(const mdc_rx_call_t *call, bool wide, const char *channel_name, const char *power);
+// The TETRA cell followed (#669, receive only): its network (MCC-MNC) large, the country of the MCC under it, the
+// location area and the colour code over the S meter, "TETRA" in the bottom bar
+void qso_panel_draw_tetra(const tetra_result_t *cell, const char *channel_name);
 
 // A caller in a few lines (the scan page): the callsign (the ID when not known), the rest after it (ID, name), and a
 // line of the call (talk group, slot, code ...)
@@ -67,6 +71,6 @@ typedef struct {
     char line[40];
 } qso_summary_t;
 // The call on the channel in mode now (frame_values.h); false: none, or its caller not known yet
-bool qso_panel_summary(uint8_t mode, uint8_t colour_code, qso_summary_t *out);
+bool qso_panel_summary(uint8_t mode, qso_summary_t *out);
 
 #endif

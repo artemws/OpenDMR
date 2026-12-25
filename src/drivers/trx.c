@@ -36,6 +36,7 @@
 #include "hw.h"
 #include "trx_spi.h"
 #include "trx_driver.h"
+#include "codeplug.h"
 
 #define LOCK_CHECK_FREQUENCY 14500000 // 145 MHz (10 Hz units): in band on every DM-32
 #define LOCK_CHECK_MS        80
@@ -210,6 +211,13 @@ void trx_tune(uint32_t frequency)
     drv->tune(corrected(frequency));
 }
 
+void trx_tune_tx(uint32_t frequency)
+{
+    if (drv->tune_tx != NULL) {
+        drv->tune_tx(corrected(frequency));
+    }
+}
+
 void trx_receive(bool wide)
 {
     drv->idle();
@@ -305,6 +313,11 @@ void trx_ssb_baseband(void)
     drv->ssb_baseband();
 }
 
+void trx_wide_baseband(bool on)
+{
+    drv->wide_baseband(on);
+}
+
 void trx_rf_gain(uint16_t gains)
 {
     drv->rf_gain(gains);
@@ -335,6 +348,35 @@ void trx_set_tx_tone(uint16_t tone)
 bool trx_rx_tone_detected(uint16_t tone)
 {
     return drv->rx_tone_detected(tone);
+}
+
+bool trx_has_freq_count(void)
+{
+    return drv->freq_count != NULL;
+}
+
+void trx_freq_count(bool on)
+{
+    if (drv->freq_count != NULL) {
+        drv->freq_count(on);
+    }
+}
+
+bool trx_freq_count_read(uint32_t *frequency)
+{
+    return (drv->freq_count_read != NULL) && drv->freq_count_read(frequency);
+}
+
+void trx_css_scan(bool on)
+{
+    if (drv->css_scan != NULL) {
+        drv->css_scan(on);
+    }
+}
+
+uint16_t trx_css_scan_read(void)
+{
+    return (drv->css_scan_read != NULL) ? drv->css_scan_read() : CODEPLUG_CSS_NONE;
 }
 
 void trx_fsk_rx(const uint8_t sync[4], uint8_t length, bool on)

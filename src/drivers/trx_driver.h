@@ -82,6 +82,9 @@ typedef struct {
     // Receiving, to a frequency a little apart (the same band, trx_tune()): without going idle, the noise and signal
     // readings not started over
     void (*tune)(uint32_t frequency);
+    // Transmitting FM, to a frequency a little apart (the same band, trx_tune_tx(): a satellite's uplink Doppler): the
+    // carrier drops for some 0.35 ms while the synthesizer locks again
+    void (*tune_tx)(uint32_t frequency);
     void (*transmit_prepare)(void);
     void (*tx_on)(void); // FM, from idle
     void (*set_mic_gain)(uint8_t gain);
@@ -101,6 +104,7 @@ typedef struct {
     void (*tx_fsk)(const uint8_t *data, uint32_t length, bool wide);
     void (*tx_baseband)(bool on);
     void (*ssb_baseband)(void);
+    void (*wide_baseband)(bool on);
     void (*rf_gain)(uint16_t gains);
 
     /* Receive */
@@ -111,6 +115,12 @@ typedef struct {
     bool (*rx_tone_detected)(uint16_t tone);
     void (*fsk_rx)(const uint8_t sync[4], uint8_t length, bool on);
     bool (*fsk_rx_poll)(uint8_t *data, uint8_t length);
+
+    /* Frequency detection (trx.h trx_freq_count()); NULL: the chip has none */
+    void (*freq_count)(bool on);
+    bool (*freq_count_read)(uint32_t *frequency);
+    void (*css_scan)(bool on);
+    uint16_t (*css_scan_read)(void);
 } trx_driver_t;
 
 extern trx_driver_t trx_fd6818;  // trx_fd6818.c

@@ -2,7 +2,7 @@
 
 固件里的 M17：
 
-- 接收：HR_C7000 以 8 kHz 录下鉴频器输出（和 NXDN 一样），软件解调、帧处理、Codec 2 3200 解码，经提示音 FIFO
+- 接收：HR_C7000 以 38.4 kHz 录下鉴频器输出，取成 19.2 kHz，`m17_demod_fast.c` 软件解调、帧处理、Codec 2 3200 解码，经提示音 FIFO
   播放。
 - 发射：麦克风 20 ms 一帧经 Codec 2 3200 编码，两帧一个流帧（前导码、LSF、流帧、末帧带结束位、EoT），dibit 经
   P25 物理层的发射 FIFO（4800 符号/秒，与 M17 相同）发出，调制器的 4FSK 电平按 M17 的 ±2.4 kHz 缩放
@@ -12,7 +12,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `src/services/m17_demod.c` | 4FSK 软件解调：8 kHz 上按分数时间三次插值取符号，同步字最小二乘拟合时序、增益、直流；输出软符号（电平 ×16） |
+| `src/services/m17_demod_fast.c` | 接收用的 4FSK 解调，19.2 kHz（每符号 4 点） |
 | `src/services/m17_core.c` | 帧：同步、去扰码、QPP 解交织、软判决 Viterbi（P1/P2 打孔）、CRC、LICH（Golay 24,12）拼 LSF、呼号；发射方向的卷积编码、打孔、交织、加扰、LICH、LSF |
 | `src/services/c2dec.c` | Codec 2 3200 定点解码，算法见 [codec2-3200.md](codec2-3200.md) 第 1–8 节 |
 | `src/services/c2enc.c` | Codec 2 3200 定点编码，同上第 9 节 |
@@ -21,16 +21,16 @@
 ## PC 上的测试（`C:/msys64/ucrt64/bin/gcc`）
 
 ```sh
-gcc -O2 -Isrc/services -o m17/out/m17_demod_test.exe m17/c/m17_demod_test.c src/services/m17_demod.c src/services/m17_core.c
-gcc -O2 -Isrc/services -o m17/out/m17_core_test.exe m17/c/m17_core_test.c src/services/m17_core.c
+gcc -O2 -Isrc/services -o m17/out/m17_demod_test.exe m17/c/m17_demod_test.c src/services/m17_demod_fast.c src/services/m17_core.c src/services/crc.c
+gcc -O2 -Isrc/services -o m17/out/m17_core_test.exe m17/c/m17_core_test.c src/services/m17_core.c src/services/crc.c
 gcc -O2 -Isrc/services -o m17/out/c2dec_run.exe m17/c/c2dec_run.c src/services/c2dec.c
 gcc -O2 -Isrc/services -o m17/out/c2enc_run.exe m17/c/c2enc_run.c src/services/c2enc.c src/services/c2dec.c
-gcc -O2 -Isrc/services -o m17/out/m17_tx_test.exe m17/c/m17_tx_test.c src/services/m17_core.c
+gcc -O2 -Isrc/services -o m17/out/m17_tx_test.exe m17/c/m17_tx_test.c src/services/m17_core.c src/services/crc.c
 ```
 
-- `m17_demod_test in.raw [out.c2]`：8 kHz 16 位录音 → 解调 → 帧。`data/real_stream.raw`（收音机录的流，中途开始）、
-  `data/call_start.raw`（一次发射的开头，前后共 1.5 s）。
-- `py/m17_sim.py frames.txt out.raw [--snr --dc --ppm]`：按帧文件仿真 8 kHz 鉴频器录音（40 ms 标准前导码、RRC α=0.5、
+- `m17_demod_test in.raw [out.c2]`：19.2 kHz 16 位录音 → 解调 → 帧。`data/real_stream.raw`（收音机录的流，中途开始）、
+  `data/call_start.raw`（一次发射的开头，前后共 1.5 s）；两份原是 8 kHz 录音，已插值到 19.2 kHz。
+- `py/m17_sim.py frames.txt out.raw [--snr --dc --ppm]`：按帧文件仿真 19.2 kHz 鉴频器录音（40 ms 标准前导码、RRC α=0.5、
   噪声、直流、时钟偏差）。
 - `m17_core_test in.dibits [out.c2] [--preamble] [--gap FROM N] [--flip K]`：直接喂 dibit，可模拟擦除和误码。
 - `c2dec_run in.c2 out.raw`；`py/c2_3200_model.py`：Codec 2 3200 的浮点模型（与参考解码器核对过）；
@@ -76,7 +76,7 @@ Codec 2 帧与 PC 编码器逐位相同；编码每 20 ms 帧 8.2 ms（最长 8.
   |z| 离 2 多远；Viterbi 按可信度计代价。`metric` 仍是硬判决下的错比特数（解出的数据重新编码后比较）。
 - 静音门限从 24 提到 64：软判决后 25–48 个错比特的帧 71–75% 是对的；语音流帧没有 CRC，错帧挑不出来，只静音像噪声的帧
   （约 130）。离线对比（同一录音，`m17_demod_test` 加 `-DM17_HARD_VITERBI` 是硬判决版）：86.8% → 97.8%。
-- 同步不是瓶颈：实时连续接收时锁定很稳。8 kHz 录音的速率按手册不能提高（FM 模块的固定输出速率）。
+- 同步不是瓶颈：实时连续接收时锁定很稳。（旧注：当时以为录音只能 8 kHz；后来发现 0x1100001C 的分频可改，现在录 38.4 kHz。）
 
 ## 延迟（2026-11-20）
 

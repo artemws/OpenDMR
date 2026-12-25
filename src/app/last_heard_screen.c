@@ -33,6 +33,8 @@
  * (position.c). UP / DOWN move (with SK2: to the first / the last), the left key transmits to that talk group from now
  * on (with SK2: a private call to the caller; a callsign mode's caller: nothing), # held clears the list. Again once a minute (the times) and when the
  * list changes (UI_DATA_LAST_HEARD). Nothing is heard until the DMR receive comes: "List empty".
+ * Opened from the APRS menu (arg LAST_HEARD_SCREEN_APRS): the APRS stations only, "Stations heard"; # held clears
+ * nothing there (the list is shared with the calls).
  */
 
 #include <stdio.h>
@@ -56,6 +58,7 @@
 static last_heard_entry_t entry; // 80 bytes: not on the UI task stack
 static uint32_t own_id;
 static int first; // the entry on the top row
+static bool only_aprs; // the APRS stations only (the rows: their places among them)
 // The caller selected with the keys (or on opening), found again when a call reorders the list (last_heard_find())
 static struct {
     bool set; // false: none (the list was empty)
@@ -65,10 +68,52 @@ static struct {
     char callsign[LAST_HEARD_TEXT_SIZE];
 } chosen;
 
+// The rows: the list's entries, or its APRS stations only
+static int row_count(void)
+{
+    int count = last_heard_count();
+
+    if (!only_aprs) {
+        return count;
+    }
+    int rows = 0;
+    for (int i = 0; i < count; i++) {
+        rows += (last_heard_get(i, &entry) && (entry.timeslot == LAST_HEARD_TS_APRS)) ? 1 : 0;
+    }
+    return rows;
+}
+
+// row (0: the top) into e; false: no such row
+static bool row_get(int row, last_heard_entry_t *e)
+{
+    if (!only_aprs) {
+        return last_heard_get(row, e);
+    }
+    for (int i = 0; (row >= 0) && last_heard_get(i, e); i++) {
+        if ((e->timeslot == LAST_HEARD_TS_APRS) && (row-- == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// the row of the list's entry at (last_heard_find()); -1: not shown
+static int row_of(int at)
+{
+    if (!only_aprs || (at < 0)) {
+        return at;
+    }
+    int row = 0;
+    for (int i = 0; i < at; i++) {
+        row += (last_heard_get(i, &entry) && (entry.timeslot == LAST_HEARD_TS_APRS)) ? 1 : 0;
+    }
+    return (last_heard_get(at, &entry) && (entry.timeslot == LAST_HEARD_TS_APRS)) ? row : -1;
+}
+
 // The selection inside the list, and on the rows
 static void clamp(int32_t *selected)
 {
-    int count = last_heard_count();
+    int count = row_count();
 
     if (*selected >= count) {
         *selected = (count > 0) ? (count - 1) : 0;
@@ -84,7 +129,7 @@ static void clamp(int32_t *selected)
 static void pick(int32_t *selected)
 {
     clamp(selected);
-    chosen.set = last_heard_get(*selected, &entry);
+    chosen.set = row_get(*selected, &entry);
     chosen.by_callsign = last_heard_is_callsign(&entry);
     chosen.mode = entry.timeslot;
     chosen.id = entry.id;
@@ -93,7 +138,7 @@ static void pick(int32_t *selected)
 
 static void enter(void *arg)
 {
-    (void)arg;
+    only_aprs = (arg == LAST_HEARD_SCREEN_APRS);
     own_id = codeplug_get_dmr_id();
     aprs_heard_seen(); // the new APRS stations looked at: the status bar's count goes
     pick(ui_state());
@@ -102,7 +147,7 @@ static void enter(void *arg)
 
 static void select_for_tx(int32_t selected, bool private_call)
 {
-    if (!last_heard_get(selected, &entry) || last_heard_is_callsign(&entry)) {
+    if (!row_get(selected, &entry) || last_heard_is_callsign(&entry)) {
         return;
     }
 
@@ -116,7 +161,7 @@ static void select_for_tx(int32_t selected, bool private_call)
 static bool handle(const ui_event_t *ev)
 {
     int32_t *selected = ui_state();
-    int count = last_heard_count();
+    int count = row_count();
     bool sk2 = (ev->modifiers & UI_MODIFIER_SK2) != 0;
 
     if (ev->type == UI_EVENT_TIMER) {
@@ -127,7 +172,7 @@ static bool handle(const ui_event_t *ev)
         if (ev->what & UI_DATA_LAST_HEARD) {
             // a call moves its caller to the top: the selection stays on its caller, so OK takes the one shown
             if (chosen.set) {
-                int at = last_heard_find(chosen.id, chosen.mode, chosen.by_callsign ? chosen.callsign : NULL);
+                int at = row_of(last_heard_find(chosen.id, chosen.mode, chosen.by_callsign ? chosen.callsign : NULL));
 
                 *selected = (at >= 0) ? at : *selected;
             }
@@ -149,7 +194,7 @@ static bool handle(const ui_event_t *ev)
             return true;
         }
         if ((ev->key == UI_KEY_GREEN) && (ev->type == UI_EVENT_KEY_PRESS)) {
-            if (last_heard_get(*selected, &entry) && (entry.timeslot == LAST_HEARD_TS_APRS)) {
+            if (row_get(*selected, &entry) && (entry.timeslot == LAST_HEARD_TS_APRS)) {
                 ui_push_titled(&aprs_station_screen, entry.text, ICONS_APRS); // its details
                 return false;
             }
@@ -157,7 +202,8 @@ static bool handle(const ui_event_t *ev)
             return false;
         }
     }
-    if ((ev->type == UI_EVENT_KEY_LONG) && (ev->key == UI_KEY_HASH) && !(ev->modifiers & UI_MODIFIER_SK1) && !sk2) {
+    if ((ev->type == UI_EVENT_KEY_LONG) && (ev->key == UI_KEY_HASH) && !(ev->modifiers & UI_MODIFIER_SK1) && !sk2 &&
+        !only_aprs) {
         last_heard_clear(); // its UI_DATA_LAST_HEARD brings the redraw
         chosen.set = false;
         *selected = 0;
@@ -218,12 +264,12 @@ static void draw_row(int row, const last_heard_entry_t *e, bool selected, uint32
 static void draw(void)
 {
     int32_t selected = *ui_state();
-    int count = last_heard_count();
+    int count = row_count();
     uint32_t now = ui_frame_ms();
     char position[24];
 
     snprintf(position, sizeof(position), "%d/%d", (int)(selected + 1), count);
-    bars_draw_title(text(TEXT_LAST_HEARD), ((count > 0) ? position : NULL));
+    bars_draw_title(text(only_aprs ? TEXT_APRS_STATIONS : TEXT_LAST_HEARD), ((count > 0) ? position : NULL));
     bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
 
     if (count == 0) {
@@ -233,7 +279,7 @@ static void draw(void)
         return;
     }
     for (int row = 0; row < LIST_VIEW_ROWS2; row++) {
-        if (!last_heard_get(first + row, &entry)) {
+        if (!row_get(first + row, &entry)) {
             break;
         }
         draw_row(row, &entry, ((first + row) == selected), now);

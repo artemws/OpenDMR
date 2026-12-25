@@ -1,7 +1,8 @@
 /*
  * afrx_sample_us() on the PC: a received burst's time (dmr_demod.h: samples since the receiver's start, Q4, in 32 bits,
  * so it wraps after 2^28 samples, 9.32 h at 8 kHz) to the CPU's microseconds, against the clock the task keeps from the
- * recording's halves. The burst is a few ms old, as DMR's repeater mode asks for it; the time must come out a few ms
+ * recording's halves (their ends against the input samples at 38.4 kHz; the receiver's samples at 8 kHz, resampled:
+ * afrec_in_q4() as p25_phy.c's for AFREC_8K). The burst is a few ms old, as DMR's repeater mode asks for it; the time must come out a few ms
  * before now however long the receiver has run, not 13.4 minutes ahead after the wrap.
  *
  *   python -m pytest tests/firmware/test_afrx_clock.py
@@ -17,10 +18,15 @@ void vTaskDelay(const TickType_t t) { (void)t; }
 TickType_t xTaskGetTickCount(void) { return 0; }
 uint32_t systime_get_us(void) { return 0; }
 int afrec_read(int16_t out[256], bool *half_end) { (void)out; (void)half_end; return 0; }
+bool afrec_start(uint32_t bw, uint8_t rate) { (void)bw; (void)rate; return true; }
+void afrec_ring(int16_t *ring, uint32_t n) { (void)ring; (void)n; }
 bool afrec_start(uint32_t bw, bool parts) { (void)bw; (void)parts; return true; }
 void afrec_stop(void) {}
-bool afrec_half_switched(void) { return false; }
-volatile uint32_t afrec_half_us;
+uint32_t afrec_edge_due_us(void) { return 0; }
+bool afrec_edge(uint32_t *us, uint64_t *in_end) { (void)us; (void)in_end; return false; }
+volatile uint32_t afrec_stats[6];
+#define RS_DELAY_Q4 ((279 * 16) / 10) // the resampler's delay, as p25_phy.c
+int64_t afrec_in_q4(int64_t out_q4) { return (out_q4 * 24) / 5 - RS_DELAY_Q4 + 16; }
 void modem_set_mod_scale(uint32_t scale) { (void)scale; }
 void overlay_claim(int which) { (void)which; }
 void overlay_release(void) {}
@@ -54,21 +60,22 @@ static int failures, checks;
         }                                                                                                             \
     } while (0)
 
-#define OFF 0x12345678u // the halves' offset: a half's end as seen less its samples' time (us)
+#define OFF 0x12345678u // the halves' offset: a half's end as seen less its input samples' time (us)
 
-/* the task's clock after `samples` samples (their true count; clk_samples keeps its low 32 bits), every half's end
+/* the task's clock after `samples` samples, every half's end
    seen on time, then a burst whose symbol 0 is `age_q4` (1/16 samples) older than the newest sample */
 static void one(const char *name, uint64_t samples, int32_t age_q4)
 {
-    clk_samples = (uint32_t)samples;
-    clk_n = CLOCK_HALVES;
-    for (int i = 0; i < CLOCK_HALVES; i++) {
+    clk_samples = samples;
+    clk_lost = 0;
+    clk_n = CLOCK_EDGES;
+    for (int i = 0; i < CLOCK_EDGES; i++) {
         clk_off[i] = OFF;
     }
     int64_t burst_q4 = (int64_t)(samples << 4) - age_q4; // its true time (before the start: negative, as dmr_demod.c's t)
     uint32_t at = (uint32_t)burst_q4;            // as dmr_demod.c gives it: (rebased << 4) + (t >> (Q - 4))
-    uint32_t want = OFF + (uint32_t)((uint64_t)(burst_q4 * 125 + 125 * 16) >> 4);
-    uint32_t now = OFF + (uint32_t)(samples * 125u); // the newest sample's end
+    uint32_t want = OFF + (uint32_t)((afrec_in_q4(burst_q4) * 625) / 384);
+    uint32_t now = OFF + (uint32_t)(samples * 125u) - RS_DELAY_Q4 * 625 / 384; // the newest sample's end
     uint32_t us = 0;
     bool ok = afrx_sample_us(at, &us);
     CHECK(ok, "%s: no clock", name);

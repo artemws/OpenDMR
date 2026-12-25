@@ -137,6 +137,9 @@ uint32_t radio_sweep_position(void)
 
 static uint32_t point(uint32_t i)
 {
+    if (ask.s.step == RADIO_STEP_8K33) {
+        return radio_8k33_frequency(radio_8k33_number(ask.s.first) + i);
+    }
     return ask.s.first + (i * ask.s.step);
 }
 

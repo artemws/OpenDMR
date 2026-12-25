@@ -66,4 +66,4 @@ static const font_glyph_t glyphs[] FLASH_CONST = {
 	{ 11, 12, 0, 8, 11, 580 }, // 9
 };
 
-const font_t font_saira17_semibold FLASH_CONST = { 28, 20, 0x0020, 26, glyphs, bitmap };
+const font_t font_saira17_semibold FLASH_CONST = { 28, 20, 0x0020, 26, glyphs, bitmap, 0 };

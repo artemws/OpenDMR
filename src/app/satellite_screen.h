@@ -33,5 +33,10 @@
 
 // The amateur satellites (main menu "Satellite"): the coming passes, a pass, the passes of a satellite
 extern const ui_screen_t satellite_screen;
+// The SSTV page over a pass (UP in FM): the Doppler kept going while it is on top (from its timer)
+void satellite_screen_track(void);
+// The uplink frequency the pass wants now (Hz, the Doppler corrected): the SSTV page moves its carrier there while
+// sending (sstv_tx_shift()); false: no pass shown, or no uplink
+bool satellite_screen_tx_hz(uint32_t *hz);
 
 #endif

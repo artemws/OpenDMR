@@ -24,7 +24,8 @@
  *                                            can't carry: over the mic jack about 375000 is the most)
  *   'B'                                   -> 'B', then the restart
  * addr: a program flash address, 4 KB aligned, in the firmware area [0xC000, 0x100000) only (the bootloader below
- * stays as it is: the upgrade mode still works whatever happens here).
+ * stays as it is: the upgrade mode still works whatever happens here); or with bit 31 set a raw data flash address
+ * in the firmware data [0x200000, 0x280000) (src/services/fwdata.h: the overlays and the fonts' accented letters).
  */
 
 #include <stdbool.h>
@@ -42,6 +43,14 @@
 #define PANEL_RGB(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
 
 #define SSI(offset) (*(volatile uint32_t *)(0x04000000 + (offset)))
+// The data flash (25Q128): SPI0, the same controller, set up by the firmware (src/drivers/spi0.c), its chip select a
+// GPIO (PIN_SPI0_CS, GPIO A 18, low: selected). An address with DATA_FLAG is a raw one of it, in the firmware data
+// only (src/services/fwdata.h)
+#define SPI0(offset) (*(volatile uint32_t *)(0x140A0000 + (offset)))
+#define DATA_CS_BIT  (1u << 18)
+#define DATA_FLAG    0x80000000u
+#define DATA_START   0x200000
+#define DATA_END     0x280000
 #define SSI_CTRLR0  0x00
 #define SSI_CTRLR1  0x04
 #define SSI_SSIENR  0x08
@@ -202,21 +211,28 @@ static void ssi_quad_read(void)
     CACHE_CIR = 1;
 }
 
+static bool data_chip; // the flash of the request: the data flash, else the program flash
+
+#define CHIP(offset) (*(data_chip ? &SPI0(offset) : &SSI(offset)))
+
 static uint8_t spi_byte(uint8_t out)
 {
-    while ((SSI(SSI_SR) & SR_TFNF) == 0) {
+    while ((CHIP(SSI_SR) & SR_TFNF) == 0) {
     }
-    SSI(SSI_DR) = out;
-    while ((SSI(SSI_SR) & SR_TFE) == 0) {
+    CHIP(SSI_DR) = out;
+    while ((CHIP(SSI_SR) & SR_TFE) == 0) {
     }
-    while (SSI(SSI_SR) & SR_BUSY) {
+    while (CHIP(SSI_SR) & SR_BUSY) {
     }
-    return SSI(SSI_DR);
+    return CHIP(SSI_DR);
 }
 
 static void spi_command(uint8_t cmd, int32_t address) // address < 0: none
 {
-    SSI(SSI_SER) = 1;
+    if (data_chip) {
+        GPIOA_DR &= ~DATA_CS_BIT;
+    }
+    CHIP(SSI_SER) = 1;
     spi_byte(cmd);
     if (address >= 0) {
         spi_byte(address >> 16);
@@ -227,7 +243,19 @@ static void spi_command(uint8_t cmd, int32_t address) // address < 0: none
 
 static void spi_end(void)
 {
-    SSI(SSI_SER) = 0;
+    CHIP(SSI_SER) = 0;
+    if (data_chip) {
+        GPIOA_DR |= DATA_CS_BIT;
+    }
+}
+
+// A request's address: DATA_FLAG chooses the data flash; false: outside the areas it may write (length: from it)
+static bool choose_chip(uint32_t *address, uint32_t length)
+{
+    data_chip = (*address & DATA_FLAG) != 0;
+    *address &= ~DATA_FLAG;
+    return data_chip ? ((*address >= DATA_START) && ((*address + length) <= DATA_END))
+                     : ((*address >= FLASH_AREA_START) && ((*address + length) <= FLASH_AREA_END));
 }
 
 static bool flash_wait(void)
@@ -459,7 +487,7 @@ static void handle_write(void)
     if ((error == 0) && (~crc != crc_sent)) {
         error = ERR_CRC;
     }
-    if ((error == 0) && (((address % SECTOR) != 0) || (address < FLASH_AREA_START) || (address >= FLASH_AREA_END))) {
+    if ((error == 0) && (((address % SECTOR) != 0) || !choose_chip(&address, SECTOR))) {
         error = ERR_ADDRESS;
     }
     if (error == 0) {
@@ -490,7 +518,7 @@ void __attribute__((section(".text.entry"), noreturn)) updater_main(void)
             hello();
         } else if (request == 'C') {
             if (uart_get_word(&address)) {
-                word = flash_sector_crc(address, NULL, &same);
+                word = choose_chip(&address, SECTOR) ? flash_sector_crc(address, NULL, &same) : 0;
                 uart_put('C');
                 uart_put_word(word);
             }

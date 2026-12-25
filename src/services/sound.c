@@ -296,7 +296,8 @@ static void low_battery_check(void)
         beeped = true;
         last = xTaskGetTickCount();
         next_volume = -1;
-        next = SOUND_LOW_BATTERY;
+        next = sound_user_tone(SOUND_USER_TONE_LOW_BATTERY) ? sound_user_tone(SOUND_USER_TONE_LOW_BATTERY)
+                                                            : SOUND_LOW_BATTERY;
     }
 }
 
@@ -340,6 +341,67 @@ static void sound_task(void *arg)
     }
 }
 
+#define USER_TONES_VERSION 1
+#define USER_TONE_HZ_MAX   3500 // under half the beep rate (8 kHz)
+#define USER_TONE_MS_MAX   5000
+
+typedef struct {
+    uint8_t version;
+    uint8_t reserved[3];
+    uint16_t notes[SOUND_USER_TONES][SOUND_USER_TONE_NOTES][2]; // Hz, ms
+} user_tones_block_t;
+
+_Static_assert(sizeof(user_tones_block_t) == 260, "the user tones block is 260 bytes (the CPS writes it)");
+
+static int16_t user_tones[SOUND_USER_TONES][(2 * SOUND_USER_TONE_NOTES) + 2]; // melodies; -1 first: none
+
+static void user_tones_load(void)
+{
+    static user_tones_block_t block; // 260 bytes: not on the stack
+
+    for (int slot = 0; slot < SOUND_USER_TONES; slot++) {
+        user_tones[slot][0] = -1;
+    }
+    if (!custom_data_read(CUSTOM_DATA_TYPE_USER_TONES, (uint8_t *)&block, sizeof(block)) ||
+        (block.version != USER_TONES_VERSION)) {
+        return;
+    }
+    for (int slot = 0; slot < SOUND_USER_TONES; slot++) {
+        int count = 0;
+
+        for (int i = 0; (i < SOUND_USER_TONE_NOTES) && (block.notes[slot][i][1] != 0); i++) {
+            uint16_t hz = block.notes[slot][i][0];
+            uint16_t ms = block.notes[slot][i][1];
+
+            user_tones[slot][count++] = (int16_t)((hz > USER_TONE_HZ_MAX) ? USER_TONE_HZ_MAX : hz);
+            user_tones[slot][count++] = (int16_t)((ms > USER_TONE_MS_MAX) ? USER_TONE_MS_MAX : ms);
+        }
+        user_tones[slot][count] = -1;
+        user_tones[slot][count + 1] = -1;
+    }
+}
+
+const int16_t *sound_user_tone(int slot)
+{
+    if ((slot < 0) || (slot >= SOUND_USER_TONES) || (user_tones[slot][0] < 0)) {
+        return NULL;
+    }
+    return user_tones[slot];
+}
+
+const int16_t *sound_tx_start(bool dmr_beep, bool digital)
+{
+    const int16_t *permit = sound_user_tone(SOUND_USER_TONE_TALK_PERMIT);
+
+    if (settings.audio_prompt_mode == SOUND_PROMPT_SILENT) {
+        return NULL;
+    }
+    if (digital && permit) {
+        return permit;
+    }
+    return dmr_beep ? SOUND_DMR_TX_START : NULL;
+}
+
 void sound_start(void)
 {
     sound_tx_tones_t stored;
@@ -347,6 +409,7 @@ void sound_start(void)
     if (custom_data_read(CUSTOM_DATA_TYPE_TX_TONES, (uint8_t *)&stored, sizeof(stored))) {
         sound_tx_tones = stored;
     }
+    user_tones_load();
     task = xTaskCreateStatic(sound_task, "sound", sizeof(task_stack) / sizeof(task_stack[0]), NULL,
                              SOUND_TASK_PRIORITY, task_stack, &task_tcb);
 }
@@ -395,7 +458,7 @@ void sound_play_volume(const int16_t *melody, uint8_t volume_divider)
     }
 }
 
-// uiSplashScreen.c: the codeplug's boot melody (the CPS writes it), the power on melody without one, nothing when it
+// uiSplashScreen.c: the user's boot tone, else the codeplug's boot melody (the CPS writes it), the power on melody without one, nothing when it
 // is empty. Only with the boot screen option, as the DM-32 main firmware (it starts fast without).
 void sound_play_boot(void)
 {
@@ -404,6 +467,10 @@ void sound_play_boot(void)
     int count = 0;
 
     if (!(settings.bitfield_options & SETTINGS_BIT_BOOT_SCREEN)) {
+        return;
+    }
+    if (sound_user_tone(SOUND_USER_TONE_BOOT)) {
+        sound_play_volume(sound_user_tone(SOUND_USER_TONE_BOOT), 0xFF);
         return;
     }
     if ((custom_data_find(CUSTOM_DATA_TYPE_BEEP, &length) == 0) || (length > sizeof(data)) ||

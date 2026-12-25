@@ -67,6 +67,12 @@
 #define GCR_DACL   CODEC(0x1F)
 #define GCR_MIC1   CODEC(0x23)
 #define GCR_ADCL   CODEC(0x25)
+
+#define MIC_BOOST_STEPS 5 // GCR_MIC1, 4 dB a step: 20 dB (SSB, modem_mic_gain())
+// The digital modes' mic (#673): 10 dB under the SSB gain of the same setting, an 8 dB boost (12 dB less) and 2 dB more
+// in the ADC. On BrandMeister TG 91 (2026-12-22) five stations' speech averaged 7.6 dB under ours at the default 16
+#define DIGITAL_MIC_BOOST_STEPS 2
+#define DIGITAL_MIC_ADC_PLUS    2
 #define CR_DAC_AGC CODEC(0x2B)
 #define CR_ADC_AGC CODEC(0x2F)
 #define DR_ADC_AGC CODEC(0x30)
@@ -117,7 +123,7 @@ void modem_init(void)
     CR_VIC = 0x0C;
     CR_CK = 0x40;
     GCR_DACL = 0x87;
-    GCR_MIC1 = 0x05; // the DMR mic's analog boost, 20 dB, with the DMR mic gain (GCR_ADCL) at 16 dB: words at about
+    GCR_MIC1 = MIC_BOOST_STEPS; // the mic's analog boost, 20 dB, with the DMR mic gain (GCR_ADCL) at 16 dB: words at about
                      // -25 dBFS, peaks -11 (tools/debug/miclevel.py); at 0 dB they were about -50, sent too quiet
     GCR_ADCL = 0x8B;
     CR_DAC_AGC = 0x00;
@@ -217,7 +223,14 @@ void modem_fm_transmit(bool wide, uint8_t mic_gain)
 
 void modem_mic_gain(uint8_t gain)
 {
+    GCR_MIC1 = MIC_BOOST_STEPS;
     GCR_ADCL = gain | 0x80;
+}
+
+void modem_digital_mic_gain(uint8_t gain)
+{
+    GCR_MIC1 = DIGITAL_MIC_BOOST_STEPS;
+    GCR_ADCL = (uint8_t)((gain + DIGITAL_MIC_ADC_PLUS) | 0x80);
 }
 
 void modem_fm_audio(bool on)

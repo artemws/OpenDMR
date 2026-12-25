@@ -29,10 +29,11 @@
 /*
  * OpenDMR, service: the M17 receiver (m17_radio.h, m17/README.md).
  *
- * As the NXDN receiver (nxdn_radio.c): the modem records its AF input (the FD6818's discriminator, 8 kHz, here without
- * the de-emphasis) in halves of 256 samples; the software receivers' task (afrx.c) gives each half as the modem
- * finishes it to m17_demod.c (4FSK in software: the syncs found by correlation, the timing, gain and DC from each),
- * whose dibits go into m17_core.c
+ * The modem records its AF input (the FD6818's discriminator, here without the de-emphasis) at 38.4 kHz: the 1 ms
+ * tick reads it, two samples in a row averaged (p25_phy.c AFREC_19K2); the software receivers' task (afrx.c) gives
+ * those (19.2 kHz) to m17_demod_fast.c (4FSK in software: the syncs found
+ * by correlation, the timing to a fraction of a sample, the levels and an equaliser from each frame), whose soft
+ * symbols go into m17_core.c
  * (frames, FEC, LSF / LICH). Each stream frame's two Codec 2 3200 frames are decoded (c2dec.c) into the playback's
  * queue of 20 ms frames (voice_play.c: into the prompt FIFO, the beeps' path, which plays while the modem records).
  *
@@ -63,7 +64,7 @@
 #include "codeplug.h"
 #include "dmr_compat.h"
 #include "m17_core.h"
-#include "m17_demod.h"
+#include "m17_demod_fast.h"
 #include "m17_radio.h"
 #include "ui.h"
 #include "last_heard.h"
@@ -96,7 +97,10 @@ volatile uint32_t m17_tx_source;      // 0 the mic; 1 a test sweep (tests: m17/p
 volatile uint32_t m17_tx_stats[4];    // calls, stream frames, the longest Codec 2 encoding (us), underruns
 
 /* in the overlay */
-static m17_demod dm OVERLAY_BSS;
+static m17_fast dm OVERLAY_BSS;
+// the recording's ring (19.2 kHz: p25_phy.c afrec_ring(), the 1 ms tick writes, the afrx task reads)
+#define FAST_RING 2048
+static int16_t fast_ring[FAST_RING] OVERLAY_BSS;
 static m17_rx rx OVERLAY_BSS;
 static union {
     struct {
@@ -349,7 +353,7 @@ static const voice_play_cfg_t play_cfg = {
 // the receiver, the demodulator and the decoder from the start (the recording on; afrx.c starts the playback)
 static void receive_init(void)
 {
-    m17_demod_init(&dm, on_dibit, NULL);
+    m17_fast_init(&dm, on_dibit, NULL);
     m17_rx_init(&rx);
     c2dec_init(&mem.rx.dec);
     memset(&call, 0, sizeof(call));
@@ -564,7 +568,7 @@ static void samples(int16_t *x, int n)
             m17_raw_hold--;
         }
     }
-    m17_demod_samples(&dm, x, n);
+    m17_fast_samples(&dm, x, n);
     m17_radio_stats.syncs = dm.syncs;
     m17_radio_stats.lost = dm.lost;
 }
@@ -585,7 +589,9 @@ static void end_call(void)
 
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT, // no band-pass, no de-emphasis
-    .read_parts = true,
+    .rate = AFREC_19K2,
+    .ring = fast_ring,
+    .ring_n = FAST_RING,
     .overlay = OVERLAY_M17,
     .play = &play_cfg,
     .rx_init = receive_init,
@@ -597,6 +603,7 @@ static const afrx_ops_t ops = {
     .stats = {
         .halves = &m17_radio_stats.halves,
         .busy_us_max = &m17_radio_stats.busy_us_max,
+        .busy_us_sum = &m17_radio_stats.busy_us_sum,
     },
 };
 

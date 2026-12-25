@@ -1,6 +1,6 @@
-"""An M17 transmission as the radio's 8 kHz discriminator recording would give it (for m17/c/m17_demod_test.c): the
+"""An M17 transmission as the radio's 19.2 kHz discriminator recording would give it (for m17/c/m17_demod_test.c): the
 frame file's symbols (a 40 ms preamble first, the standard one) through the RRC filter (alpha 0.5) at 48 kHz,
-resampled to 8 kHz with a clock offset, a gain like the radio's (an outer symbol ~ +-7500), DC, noise; noise before
+resampled to 19.2 kHz with a clock offset, a gain like the radio's (an outer symbol ~ +-7500), DC, noise; noise before
 and after.
 
   python m17/py/m17_sim.py frames.txt out.raw [--snr 20] [--dc 500] [--ppm 50] [--seconds 3]
@@ -37,15 +37,16 @@ def main():
     up = np.zeros(len(s) * 10)
     up[::10] = s
     y = np.convolve(up, rrc(0.5, 10, 8) * 10, 'same')
-    # 48 kHz -> 8 kHz with a clock offset and a fractional start
-    t = (np.arange(int(len(y) / 6) - 2) * 6 * (1 + a.ppm * 1e-6)) + a.offset * 6
+    # 48 kHz -> 19.2 kHz with a clock offset and a fractional start
+    t = (np.arange(int(len(y) / 2.5) - 2) * 2.5 * (1 + a.ppm * 1e-6)) + a.offset * 2.5
     x = np.interp(t, np.arange(len(y)), y)
     x = x / 3 * 7500
     rng = np.random.default_rng(17)
-    lead = rng.normal(0, 9000, 4000)
-    x = np.concatenate([lead, x + a.dc + rng.normal(0, 7500 / 3 * 10 ** (-a.snr / 20), len(x)), rng.normal(0, 9000, 2000)])
+    lead = rng.normal(0, 9000, 9600)
+    noise = rng.normal(0, 7500 / 3 * 10 ** (-a.snr / 20), len(x))
+    x = np.concatenate([lead, x + a.dc + noise, rng.normal(0, 9000, 4800)])
     np.clip(x, -32767, 32767).astype('<i2').tofile(a.out)
-    print('%s: %.2f s, %d symbols' % (a.out, len(x) / 8000, len(s)))
+    print('%s: %.2f s, %d symbols' % (a.out, len(x) / 19200, len(s)))
 
 
 if __name__ == '__main__':

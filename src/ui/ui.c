@@ -358,9 +358,9 @@ static void banner_copy(char *out, const char *in)
     out[UI_BANNER_TEXT_MAX] = 0;
 }
 
-bool ui_notify_banner(const char *title, const char *right, const char *line, uint32_t ms)
+bool ui_notify_banner(const char *title, const char *right, const char *line, uint32_t ms, bool open)
 {
-    ui_event_t ev = {.type = UI_EVENT_BANNER};
+    ui_event_t ev = {.type = UI_EVENT_BANNER, .key = open};
 
     taskENTER_CRITICAL();
     banner_copy(banner_asked.title, title);
@@ -370,6 +370,13 @@ bool ui_notify_banner(const char *title, const char *right, const char *line, ui
     ms = (ms > UI_NOTICE_MS_MAX) ? UI_NOTICE_MS_MAX : ms;
     ev.modifiers = (uint8_t)((ms + 99) / 100);
     return ui_post(&ev);
+}
+
+static bool (*banner_action)(const char *title, bool automatic);
+
+void ui_set_banner_action(bool (*action)(const char *title, bool automatic))
+{
+    banner_action = action;
 }
 
 static void (*notice_actions[UI_NOTICE_MAIL + 1])(void);
@@ -420,6 +427,11 @@ static bool notice_event(const ui_event_t *ev)
         taskENTER_CRITICAL();
         banner.text = banner_asked;
         taskEXIT_CRITICAL();
+        redraw = true;
+        if (ev->key && banner_action && banner_action(banner.text.title, true)) {
+            banner.showing = false; // opened instead
+            return true;
+        }
         banner.showing = true;
         banner.due_ms = systime_get_ms() + (ev->modifiers * 100u);
         redraw = true;
@@ -428,6 +440,11 @@ static bool notice_event(const ui_event_t *ev)
     if (banner.showing && ((ev->type == UI_EVENT_KEY_PRESS) || (ev->type == UI_EVENT_ROTARY))) {
         banner.showing = false; // the event goes on (to the notice, the screen)
         redraw = true;
+        if (!notice.showing && (ev->type == UI_EVENT_KEY_PRESS) && (ev->key == UI_KEY_GREEN) && !ev->modifiers &&
+            banner_action && banner_action(banner.text.title, false)) {
+            notice.swallowed_key = ev->key; // its release too
+            return true;
+        }
     }
     if (ev->type == UI_EVENT_NOTICE) {
         notice.showing = true;
@@ -512,7 +529,7 @@ static void draw_screen(void)
         top()->draw();
     }
     if (banner.showing) {
-        card_banner_draw(banner.text.title, banner.text.right, banner.text.line);
+        card_banner_draw(banner.text.title, banner.text.right, banner.text.line, banner_action != NULL);
     }
     if (notice.showing) {
         ui_notice_draw(notice.line1, notice.line2, (notice.line2 == NOTICE_TEXT) ? notice_text : NULL, notice.kind);

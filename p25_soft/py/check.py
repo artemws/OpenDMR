@@ -2,6 +2,7 @@
 """The C demodulator (src/services/p25_demod.c, built here) on a recording against what was sent: the dibits out, each
 frame (from a sync) matched in the sent stream, the wrong ones counted.
   py p25_soft/py/check.py strong1 [-v]
+p25_soft/data/*.raw were recorded at 8 kHz and are interpolated to 19.2 kHz (the receivers' rate now).
 """
 import json, os, subprocess, sys
 import numpy as np

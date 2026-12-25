@@ -7,7 +7,9 @@ two pixels per byte with the left pixel in the high nibble. Run from the reposit
   py tools/fonts/mkfont.py tools/fonts/ttf/RobotoCondensed-VF.ttf 24 font_roboto24 --weight Regular
   py tools/fonts/mkfont.py tools/fonts/ttf/RobotoCondensed-VF.ttf 46 font_roboto46_bold --weight Bold --chars "0123456789. "
 
-The output goes to src/graphics/fonts/<name>.c; declare the font in graphics/fonts/fonts.h.
+The output goes to src/graphics/fonts/<name>.c; declare the font in graphics/fonts/fonts.h. With --ext-from 0xA0 the
+bitmaps of the characters from that code on go to the firmware data in the data flash (src/services/fwdata.h,
+FONT_GLYPH_EXT), not the program flash.
 """
 import argparse
 import os
@@ -35,8 +37,9 @@ LATIN_EXT_A_CHARS = ''.join(chr(c) for c in range(0x100, 0x180))
 
 # font_glyph_t's fields (src/graphics/font.h, 8 bytes): a value outside its range would wrap silently in the C
 GLYPH_FIELDS = (('width', 0, 0xFF), ('height', 0, 0xFF), ('x offset', -0x80, 0x7F), ('y offset', -0x80, 0x7F),
-                ('advance', 0, 0xFF), ('bitmap offset', 0, 0xFFFFFE))  # 24 bits, 0xFFFFFF is FONT_GLYPH_NONE
+                ('advance', 0, 0xFF), ('bitmap offset', 0, 0x7FFFFF))  # 23 bits: bit 23 is FONT_GLYPH_EXT
 GLYPH_NONE = 0xFFFFFFFF
+GLYPH_EXT = 0x800000
 
 
 def check_glyph(code, glyph):
@@ -60,6 +63,7 @@ def main():
     ap.add_argument('--latin-ext', action='store_true', help='Latin-1 and Latin Extended-A (0x100-0x17F) too')
     ap.add_argument('--out-file', help='output file name without .c extension (defaults to name stripped of font_ prefix)')
     ap.add_argument('--licence', default='OFL-RobotoCondensed.txt')
+    ap.add_argument('--ext-from', type=lambda v: int(v, 0), help='first code whose bitmap goes to the firmware data')
     args = ap.parse_args()
 
     font = ImageFont.truetype(args.ttf, args.size)
@@ -82,51 +86,65 @@ def main():
 
     glyphs = []
     bitmap = bytearray()
+    ext = bytearray()  # --ext-from: in the firmware data
     for code in range(first, last + 1):
         ch = chr(code)
         if code not in codes:
-            glyphs.append((0, 0, 0, 0, 0, GLYPH_NONE))  # not in the font
+            glyphs.append((0, 0, 0, 0, 0, GLYPH_NONE, False))  # not in the font
             continue
         advance = int(round(font.getlength(ch)))
         x0, y0, x1, y1 = font.getbbox(ch, anchor='ls')
         w, h = max(0, x1 - x0), max(0, y1 - y0)
         if w == 0 or h == 0:
-            glyphs.append((0, 0, 0, 0, advance, len(bitmap)))
+            glyphs.append((0, 0, 0, 0, advance, len(bitmap), False))  # no ink
             continue
         im = Image.new('L', (w, h), 0)
         ImageDraw.Draw(im).text((-x0, -y0), ch, font=font, fill=255, anchor='ls')
-        offset = len(bitmap)
+        out_bitmap = ext if (args.ext_from is not None and code >= args.ext_from) else bitmap
+        offset = len(out_bitmap)
         px = im.load()
         for y in range(h):
             row = [(px[x, y] + 8) // 17 for x in range(w)]  # 0..15
             if w % 2:
                 row.append(0)
             for x in range(0, len(row), 2):
-                bitmap.append((row[x] << 4) | row[x + 1])
-        glyphs.append((w, h, x0, ascent + y0, advance, offset))
+                out_bitmap.append((row[x] << 4) | row[x + 1])
+        glyphs.append((w, h, x0, ascent + y0, advance, offset, out_bitmap is ext))
 
     for code, glyph in zip(range(first, last + 1), glyphs):
-        check_glyph(code, glyph)
+        check_glyph(code, glyph[:6])
+
+    def array(name, section, data):
+        out.append('static const uint8_t %s[] %s = {\n' % (name, section))
+        for i in range(0, len(data), 24):
+            out.append('\t' + ', '.join('0x%02X' % b for b in data[i:i + 24]) + ',\n')
+        out.append('};\n\n')
+
+    def offset_text(off, in_ext):
+        if off == GLYPH_NONE:
+            return 'FONT_GLYPH_NONE'
+        return ('FONT_GLYPH_EXT | %d' % off) if in_ext else str(off)
 
     out = [HEADER.format(ttf=os.path.basename(args.ttf), weight=args.weight, size=args.size, licence=args.licence)]
-    out.append('static const uint8_t bitmap[] FLASH_CONST = {\n')
-    for i in range(0, len(bitmap), 24):
-        out.append('\t' + ', '.join('0x%02X' % b for b in bitmap[i:i + 24]) + ',\n')
-    out.append('};\n\n')
+    array('bitmap', 'FLASH_CONST', bitmap)
+    if ext:
+        array('bitmap_ext', 'FWDATA_CONST', ext)  # in the data flash: read with fwdata_read(), never by the CPU
     out.append('static const font_glyph_t glyphs[] FLASH_CONST = {\n')
-    for code, (w, h, xo, yo, adv, off) in zip(range(first, last + 1), glyphs):
+    for code, (w, h, xo, yo, adv, off, in_ext) in zip(range(first, last + 1), glyphs):
         label = chr(code) if ((0x20 < code < 0x7F) or (0xA0 <= code <= 0x17F)) and chr(code) not in '\\\'' else 'U+%04X' % code
-        out.append('\t{ %d, %d, %d, %d, %d, %s }, // %s\n' % (w, h, xo, yo, adv, ('FONT_GLYPH_NONE' if off == GLYPH_NONE else str(off)), label))
+        out.append('\t{ %d, %d, %d, %d, %d, %s }, // %s\n' % (w, h, xo, yo, adv, offset_text(off, in_ext), label))
     out.append('};\n\n')
-    out.append('const font_t %s FLASH_CONST = { %d, %d, 0x%04X, %d, glyphs, bitmap };\n'
-               % (args.name, ascent + descent, ascent, first, last - first + 1))
+    out.append('const font_t %s FLASH_CONST = { %d, %d, 0x%04X, %d, glyphs, bitmap, %s };\n'
+               % (args.name, ascent + descent, ascent, first, last - first + 1,
+                  '(uint32_t)bitmap_ext' if ext else '0'))
 
     os.makedirs(OUT_DIR, exist_ok=True)
     file_name = args.out_file or (args.name[5:] if args.name.startswith('font_') else args.name)
     path = os.path.join(OUT_DIR, file_name + '.c')
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(''.join(out))
-    print('%s: %d glyphs, %d bytes of bitmap, line %d px' % (path, len(codes), len(bitmap), ascent + descent))
+    print('%s: %d glyphs, %d bytes of bitmap (+%d in the firmware data), line %d px'
+          % (path, len(codes), len(bitmap), len(ext), ascent + descent))
 
 
 if __name__ == '__main__':

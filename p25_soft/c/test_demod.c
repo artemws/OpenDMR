@@ -1,10 +1,11 @@
-// src/services/p25_demod.c on the PC: a recording (16-bit 8 kHz raw) in, the dibits out (a byte each, 0 - 3; 255 the
-// signal lost), the counters on stdout.
+// src/services/p25_demod.c on the PC: a recording (16-bit 19.2 kHz raw) in, the dibits out (a byte each, 0 - 3; 255
+// the signal lost), the counters on stdout. YSF=1 in the environment: YSF's sync (as ysf_radio.c).
 //   test_demod in.raw out.dibits
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "p25_demod.h"
+#include "ysf_core.h"
 
 static p25_demod d;
 static FILE *out;
@@ -26,7 +27,12 @@ int main(int argc, char **argv)
     if (!in || !out) {
         return 1;
     }
-    p25_demod_init(&d, cb, NULL);
+    static const p25_demod_sync ysf_sync = {YSF_SYNC, YSF_SYNC_DIBITS, 17, 259};
+    if (getenv("YSF")) {
+        p25_demod_init_sync(&d, cb, NULL, &ysf_sync);
+    } else {
+        p25_demod_init(&d, cb, NULL);
+    }
     int16_t x[128];
     size_t n;
     while ((n = fread(x, 2, 128, in)) > 0) {

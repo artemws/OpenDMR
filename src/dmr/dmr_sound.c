@@ -46,6 +46,7 @@
 #include "dmr_compat.h"
 #include "p25_phy.h"
 #include "p25_radio.h"
+#include "tone_control.h"
 
 #define WAV_BUFFER_AMBE_PREBUFFERING_COUNT 12 // 2 DMR frames, 6 buffers each
 // the buffers before the playback starts: DMR's above; P25 sets its own while it receives (p25_radio.c)
@@ -73,6 +74,7 @@ uint8_t *currentWaveBuffer;        // the codec's input or output (codec_interfa
 static const uint8_t agc_factors[AGC_SETTINGS] = {1, 2, 4, 8, 16, 32, 64, 128};
 static int32_t agc_peak_average = AGC_DEFAULT_PEAK * AGC_WINDOW; // x AGC_WINDOW
 static int32_t agc_gain = AGC_GAIN_ONE;
+static tone_control_t tone; // bass and treble (tone_control.h)
 
 // The mic's level while transmitting, read over the cable afterwards (tools/debug/miclevel.py: the cable's plug
 // switches the radio's own mic off): per 10 ms buffer the smallest and largest sample and the variance around the
@@ -161,9 +163,11 @@ static bool RAM_CODE refill(void)
     volatile uint8_t *buffer;
     int32_t peak = 0;
     uint8_t agc = settings.dmr_rx_agc;
+    bool tones = (settings.tone_controls != 0);
 
     if (wavbuffer_count <= 0) {
         agc_peak_average = AGC_DEFAULT_PEAK * AGC_WINDOW;
+        tone_control_reset(&tone);
         // Silence: left as it was, the modem played the last buffer again and again (a 100 Hz buzz, then a pop
         // when the playback stopped)
         for (int i = 0; i < WAV_BUFFER_SIZE; i++) {
@@ -190,6 +194,10 @@ static bool RAM_CODE refill(void)
     }
     for (int i = 0; i < WAV_BUFFER_SIZE; i += 2) {
         int32_t sample = (int16_t)(buffer[i] | (buffer[i + 1] << 8));
+
+        if (tones) { // bass and treble, before the AGC
+            sample = tone_control_sample(&tone, sample);
+        }
         int32_t magnitude = (sample < 0) ? -sample : sample;
 
         if (magnitude > peak) {

@@ -70,6 +70,7 @@ typedef enum {
     KEYMAP_P25_HOLD,           // none by default: P25 trunking, the talk group followed held / released (#402)
     KEYMAP_DUAL_WATCH,         // SK2 + the right key: the dual watch on (home screens), off (the dual watch, #603)
     KEYMAP_TG_LIST,            // none by default: a TG list picked, the channel's for now, the VFO's kept (#460)
+    KEYMAP_IDENTIFY,           // none by default: the VFO's digital mode identified (ident_screen.c, #573)
     KEYMAP_ACTIONS
 } keymap_action_t;
 

@@ -223,15 +223,15 @@ static void call_end(int ts)
     }
 }
 
-// a voice call's LC (a header's, an embedded one): the call on ts followed if the filters take it
-static void call_lc(int ts, const uint8_t lc[9])
+// a voice call's LC (a header's, an embedded one) on colour code cc: the call on ts followed if the filters take it
+static void call_lc(int ts, const uint8_t lc[9], uint8_t cc)
 {
     dmr_lc_t p;
     dmr_lc_parse(lc, &p);
     slot_t *s = &slots[ts];
     if ((p.flco != DMR_FLCO_GROUP) && (p.flco != DMR_FLCO_UNIT)) {
         if (s->active && (playing == ts) && (p.flco >= 4) && (p.flco <= 8)) {
-            dmr_lc_heard(lc, (uint8_t)ts); // a talker alias block, a GPS position
+            dmr_lc_heard(lc, (uint8_t)ts, cc); // a talker alias block, a GPS position
         }
         return;
     }
@@ -257,6 +257,7 @@ static void call_lc(int ts, const uint8_t lc[9])
         }
     }
     if (playing == ts) {
+        dmr_lc_heard(lc, (uint8_t)ts, cc);
         dmrEpRxLc(lc); // EP: FID 0x10 + the privacy bit of the service options mark the played call encrypted
         dmr_lc_heard(lc, (uint8_t)ts);
     }
@@ -489,6 +490,7 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
                    lc_crc_ok(lc, DMR_MASK_VOICE_LC_HEADER)) {
             dmr_soft_stats.headers++;
             p25_ev_log(42, (uint16_t)ts); // the delay log (p25_radio.c): a voice LC header received
+            call_lc(ts, lc, cc);
             call_lc(ts, lc);
         } else if ((dt == DMR_DT_PI_HEADER) && dmr_bptc196(b->bits, lc) &&
                    (((settingsUsbMode != USB_MODE_HOTSPOT) && settingsIsOptionBitSet(BIT_DMR_CRC_IGNORED)) ||
@@ -535,7 +537,7 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             }
             if (dmr_emb_lc_add(&s->emb, lcss, frag, lc)) {
                 dmr_soft_stats.emb_lcs++;
-                call_lc(ts, lc);
+                call_lc(ts, lc, cc);
             }
         } else {
             dmr_soft_stats.emb_bad++;
@@ -938,7 +940,7 @@ static bool answer_beep_done(void)
 {
     if (dmr_soft_answer_beep) {
         dmr_soft_answer_beep = false;
-        sound_play(SOUND_DMR_TX_START);
+        sound_play(sound_tx_start(true, true)); // the user's talk permit tone, else the DMR start beep
         answer_beeping = true;
         answer_beep_at = xTaskGetTickCount();
     }
@@ -1172,9 +1174,15 @@ void dmr_soft_data_cancel(void)
     data_cancel = true;
 }
 
+// the recording's samples until the task reads them (p25_phy.c afrec_ring(): the 1 ms tick writes)
+#define REC_RING 1024 // 53 ms
+static int16_t rec_ring[REC_RING] OVERLAY_BSS;
+
 static const afrx_ops_t ops = {
     .bw = AFREC_BW_FLAT, // no band-pass, no de-emphasis (the RRC is ours)
-    .read_parts = true, // read every 1 ms as it comes: the voice out sooner
+    .rate = AFREC_19K2, // the recording at 19.2 kHz (p25_phy.c)
+    .ring = rec_ring,
+    .ring_n = REC_RING,
     .overlay = OVERLAY_AMBE,
     .play = &play_cfg,
     .rx_init = rx_init,

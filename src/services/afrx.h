@@ -26,8 +26,9 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// The software receivers' common running (NXDN, M17, DMR): the modem records the FM discriminator (afrec_start(),
-// p25_phy.c), one task reads each half (256 samples, every 32 ms) into the receiver running; the PTT held, the
+// The software receivers' common running (all the digital modes, APRS, SSB): the modem records the FM discriminator at
+// 38.4 kHz (afrec_start(), p25_phy.c), the 1 ms tick takes it into the receiver's ring at the rate it asked, one task
+// gives those samples to the receiver running every 1 ms; the PTT held, the
 // receiver's transmission with the playback and the recording off, then receive again. One receiver at a time; its
 // state lives in its overlay (claimed while it runs), the task and its stack are shared.
 #ifndef AFRX_H
@@ -40,9 +41,9 @@
 
 // counters kept in the receiver's own (read over the cable), each NULL if it keeps none
 typedef struct {
-    volatile uint32_t *halves;      // read
-    volatile uint32_t *missed;      // halves that went by unread (the task late)
-    volatile uint32_t *busy_us_max; // the longest a half took
+    volatile uint32_t *halves;      // the modem's halves read (6.67 ms each)
+    volatile uint32_t *missed;      // samples lost (the ring full: the task late)
+    volatile uint32_t *busy_us_max; // the longest a read took
     volatile uint32_t *busy_us_sum;
 } afrx_stats_t;
 
@@ -51,13 +52,15 @@ typedef struct {
     int overlay;                     // OVERLAY_AMBE, OVERLAY_M17 (vocoder.h)
     const voice_play_cfg_t *play;    // its playback
     void (*rx_init)(void);           // the receiver's state from scratch (starting, and after transmitting)
-    void (*samples)(int16_t *x, int n); // recorded samples: a half (or its quarters; read_parts: a few at a time)
+    void (*samples)(int16_t *x, int n); // recorded samples, a few at a time (those of 1 ms or more, at most 256)
     void (*poll)(void);              // every few ms after the halves: timeouts (or NULL)
     void (*end_call)(void);          // a call shown ended now (stopping, transmitting; or NULL)
     void (*transmit)(void);          // the PTT held: the transmission, until the PTT is released (afrx_ptt())
     bool (*tx_ready)(void);          // the PTT held: transmit() now (or NULL: at once); false: receiving meanwhile
-    bool precise_clock;              // the halves' ends timed to some us (afrx_sample_us()): polled every 1 ms, watched
-    bool read_parts;                 // the recording read every 1 ms as it comes (afrec_start()): about 3 ms late, not up to 32
+    bool precise_clock;              // the halves' ends timed to some us (afrx_sample_us()): one in 4 watched for
+    uint8_t rate;                    // the samples' rate (AFREC_19K2, AFREC_8K, AFREC_38K4)
+    int16_t *ring;                   // the 1 ms tick keeps them in this (the receiver's overlay) until read ...
+    uint32_t ring_n;                 // ... samples, a power of 2
     void (*data)(void);              // a data transmission asked (afrx_data()): sent, then back (or NULL)
     afrx_stats_t stats;
 } afrx_ops_t;
@@ -73,9 +76,8 @@ bool afrx_ptt_held(void);        // for transmit(): go on while true
 bool afrx_transmitting(void);    // the PTT held or the transmission still ending
 void afrx_data(void);            // the receiver's data() to run in the task (as a transmission: the recording off)
 // For the receiver (its task): the time (systime_get_us()) a sample ended, at: its index since rx_init(), Q4, its low
-// 32 bits (they wrap every 9.32 h), within 4.6 h either side of the newest sample; false: not known yet (a few halves
-// needed).
-// Within some us with precise_clock, else late by up to 4 ms (afrx.c)
+// 32 bits (they wrap every 3.9 h at 19.2 kHz), within half that either side of the newest sample; false: not known yet
+// (with precise_clock only: some halves timed first; within some us)
 bool afrx_sample_us(uint32_t at, uint32_t *us);
 
 // For the transmit() of the receivers that send 4FSK through the physical layer's FIFO (NXDN, M17): the mic on, the

@@ -66,6 +66,7 @@
 #include "radio.h"
 #include "radio_hooks.h"
 #include "voice_play.h"
+#include "tone_control.h"
 #include "settings.h"
 
 #define PATH_SETTLE_MS 10 // the audio path switched, silence into the FIFO, before the amplifier goes on
@@ -104,6 +105,8 @@ static int32_t agc_gain_of(uint8_t agc)
     return (g > (AGC_GAIN_MAX * AGC_GAIN_ONE)) ? (AGC_GAIN_MAX * AGC_GAIN_ONE) : g;
 }
 
+static tone_control_t tone; // bass and treble (tone_control.h)
+
 static void agc_reset(void)
 {
     uint8_t agc = settings.dmr_rx_agc;
@@ -113,6 +116,7 @@ static void agc_reset(void)
     agc_peak = 0;
     agc_samples = 0;
     agc_spans = 0;
+    tone_control_reset(&tone);
 }
 
 static void agc_block(int16_t *x, int n)
@@ -273,6 +277,7 @@ static bool voice_block(int16_t *x)
     if (cfg.tap) {
         cfg.tap(frame, BLOCK);
     }
+    tone_control_block(&tone, x, BLOCK); // bass and treble, then the AGC levels the result
     if (cfg.agc) {
         agc_block(x, BLOCK); // after the tap: what it records stays as decoded
     }

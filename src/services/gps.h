@@ -58,7 +58,8 @@ typedef struct {
     int32_t latitude;  // 1/10000 degree, + north
     int32_t longitude; // 1/10000 degree, + east
     int16_t height_m;
-    bool has_speed;      // RMC speed and course (with a fix)
+    bool has_speed;      // RMC speed (with a fix)
+    bool has_course;     // RMC course given (an empty field is no course, not north)
     uint32_t speed_ckn;  // 1/100 knot
     uint16_t course_cdeg; // 1/100 degree, 0 - 35999
     uint8_t gps_count; // satellites in view

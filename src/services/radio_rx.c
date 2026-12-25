@@ -38,6 +38,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "sstv_tx.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "hw.h"
@@ -62,8 +63,11 @@
 #include "dstar_radio.h"
 #include "dmr_soft.h"
 #include "ssb_radio.h"
+#include "ident_radio.h"
+#include "tetra_radio.h"
 #include "mdc_rx.h"
 #include "radio_internal.h"
+#include "tone_control.h"
 
 #define TUNE_SETTLE_MS 20 // after a channel change the FD6818 noise reading is low a moment: no squelch opening
 #define SCAN_SETTLE_MS 10 // scanning a digital channel: the signal read only from this long after the retune
@@ -315,11 +319,16 @@ void aprs_rx_update(void)
 {
     // Not in a scan, but in the dual watch when it stays on the path (the 135 ms between paths too short for it)
     bool watched = !rs.is_scanning || (rs.dual_watch && rs.dual_watch_held);
-    bool want = is_fm() && !rs.is_transmitting && watched && !aprs_tuned_away() &&
-                (aprs_rx_asked || aprs_rx_channel);
+    bool frames = (aprs_rx_asked || aprs_rx_channel) && !aprs_tuned_away();
+    // also for the bass and treble on any FM channel: its audio through the CPU (#580), no APRS frames looked for
+    bool want = is_fm() && !rs.is_transmitting && watched && (frames || tone_control_on()) &&
+                !sstv_tx_running(); // the SSTV sender's: its overlay RAM
 
-    if (rs.aprs_running && aprs_radio_denoise_changed()) { // the option changed: again with it
+    if (rs.aprs_running && aprs_radio_denoise_changed()) { // the option, bass or treble changed: again with them
         aprs_rx_stop();
+    }
+    if (rs.aprs_running) {
+        aprs_radio_decode(frames);
     }
 
     if (want == rs.aprs_running) {
@@ -329,7 +338,7 @@ void aprs_rx_update(void)
         aprs_rx_stop();
         return;
     }
-    rs.aprs_running = aprs_radio_start(!rs.broadcast_needs_amp && !audio_sw_broadcast);
+    rs.aprs_running = aprs_radio_start(!rs.broadcast_needs_amp && !audio_sw_broadcast, frames);
     if (rs.aprs_running) {
         bool amp = rs.audio_needs_amp; // the squelch open: its sound stops while the switch moves
 
@@ -385,6 +394,19 @@ void squelch_close(void)
     }
     css_missing = 0;
     signal_low = 0;
+}
+
+// Before a transmission: the squelch closed, the speaker's amplifier silent first (TX_AMP_STOP_MS) when it played.
+// The FD6818 going to transmit under an amplifier still on was a click with the squelch open, on any FM channel (#394).
+// No playback buffer to wait for here (the FD6818's audio straight to the amplifier): only the amplifier's switch-off
+#define TX_AMP_STOP_MS 5
+void squelch_close_for_tx(void)
+{
+    if (rs.audio_needs_amp) {
+        audio_amp(false);
+        vTaskDelay(pdMS_TO_TICKS(TX_AMP_STOP_MS));
+    }
+    squelch_close();
 }
 
 // The standby LED (#415): with the option on, the green LED flashes STANDBY_LED_ON_MS every STANDBY_LED_EVERY_MS
@@ -518,7 +540,9 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
 
     eco_reset(); // the channel is set up receiving: the power saving starts over
 
-    bool fast = valid && rs.has_channel && (was_analog || rs.ssbs_running) && only_retuned(next);
+    bool fast = valid && rs.has_channel && !rs.setup_again && (was_analog || rs.ssbs_running) && only_retuned(next);
+
+    rs.setup_again = false;
 
     // Only the squelch level changed (the satellite screen's knob, the quick keys): taken at the next reading, nothing
     // set up again (that restarted the APRS receiver and its noise reduction, a noise loud for seconds: #394)
@@ -581,6 +605,14 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
     if (rs.ssbs_running) {
         ssb_radio_stop();
         rs.ssbs_running = false;
+    }
+    if (rs.ident_running) {
+        ident_radio_stop();
+        rs.ident_running = false;
+    }
+    if (rs.tetra_running) {
+        tetra_radio_stop();
+        rs.tetra_running = false;
     }
 
     if (valid) {
@@ -654,6 +686,18 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
             dmr_enter(&rs.channel);
             rs.dmr_running = true;
         }
+        // which digital mode is there (ident_screen.c, the channel's mode DMR): all the demodulators on the recording,
+        // not DMR's receiver
+        bool identify = (rs.channel.not_in_codeplug_flag & CODEPLUG_IDENTIFY) != 0;
+        if (identify) {
+            ident_radio_start();
+            rs.ident_running = true;
+        }
+        // TETRA: its receiver on the recording at 38.4 kHz, the FD6818's filters widest (tetra_radio.c)
+        if (rs.channel.mode == CODEPLUG_MODE_TETRA) {
+            tetra_radio_start();
+            rs.tetra_running = true;
+        }
         // P25: the DMR engine set the modem up for 4FSK; the P25 receiver takes it over (physical layer receive)
         if (rs.channel.mode == CODEPLUG_MODE_P25) {
             p25_radio_start();
@@ -684,7 +728,7 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
             rs.dstar_running = true;
         }
         // DMR: received in software the same way (dmr_soft.c); the engine stands aside but transmits
-        if ((rs.channel.mode == CODEPLUG_MODE_DMR) && dmr_soft_wanted()) {
+        if (!identify && (rs.channel.mode == CODEPLUG_MODE_DMR) && dmr_soft_wanted()) {
             dmr_soft_start();
             rs.dmrs_running = true;
         }
@@ -760,6 +804,36 @@ void radio_set_dual_watch(bool on)
 void radio_set_dual_watch_held(bool held)
 {
     rs.dual_watch_held = held;
+}
+
+bool radio_is_dual_watch(void)
+{
+    return rs.dual_watch;
+}
+
+void radio_set_dual_watch_on_selected(bool on)
+{
+    rs.dual_watch_on_selected = on;
+}
+
+bool radio_dual_watch_on_selected(void)
+{
+    return rs.dual_watch && rs.dual_watch_on_selected;
+}
+
+void radio_dual_watch_hold_selected(bool hold)
+{
+    rs.dual_watch_hold = hold;
+}
+
+bool radio_dual_watch_holding(void)
+{
+    return rs.dual_watch_hold;
+}
+
+bool scan_blocks_tx(void)
+{
+    return rs.is_scanning && !(rs.dual_watch && rs.dual_watch_hold);
 }
 
 static bool rx_beeps(void)

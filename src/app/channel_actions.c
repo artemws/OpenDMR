@@ -51,6 +51,8 @@
 #include "channel_details.h"
 #include "channel_actions.h"
 #include "dual_watch.h"
+#include "ident_screen.h"
+#include "tetra_radio.h"
 
 // Bits of settings.bitfield_options (the main firmware's BIT_x)
 #define BIT_DUAL_WATCH    (1UL << 10) // BIT_DUAL_WATCH
@@ -85,17 +87,19 @@ enum {
     A_VFO_TO_NEW,
     A_ADD_TO_ZONE, // append this channel to a zone (channels, not a VFO)
     A_DETAILS,     // the channel details screen: every item of the channel or VFO
+    A_IDENTIFY,    // the VFO's digital mode identified (ident_screen.c, #573)
+    A_TETRA_VOICE, // a TETRA call's speech played (tetra_radio.c): not saved, off at power on
     A_END
 };
 
 // Their order on the grid, after the channel's own tiles: first the ones a channel and a VFO share, in the same
 // places on both, then the channel's or the VFO's own settings, then the actions
-static const uint8_t channel_items[] = {A_DUAL_WATCH,   A_FILTER,       A_DMR_FILTER,     A_CC_SCAN,
-                                        A_TS_FILTER,    A_LOCKOUT,      A_TALKAROUND,     A_DISTANCE_SORT,
-                                        A_ADD_TO_ZONE,  A_CHANNEL_TO_VFO, A_VFO_TO_CHANNEL, A_DETAILS};
-static const uint8_t vfo_items[] = {A_DUAL_WATCH, A_FILTER,    A_DMR_FILTER, A_CC_SCAN,   A_TS_FILTER,
-                                    A_LOCKOUT,    A_VFO_AB,    A_TONE_SCAN,  A_SCAN_LOW,  A_SCAN_HIGH,
-                                    A_SWAP,       A_RX_TO_TX,  A_TX_TO_RX,   A_VFO_TO_NEW, A_DETAILS};
+static const uint8_t channel_items[] = {A_DUAL_WATCH,     A_TETRA_VOICE,    A_FILTER,       A_DMR_FILTER,  A_CC_SCAN,
+                                        A_TS_FILTER,      A_LOCKOUT,        A_TALKAROUND,   A_DISTANCE_SORT,
+                                        A_ADD_TO_ZONE,    A_CHANNEL_TO_VFO, A_VFO_TO_CHANNEL, A_DETAILS};
+static const uint8_t vfo_items[] = {A_DUAL_WATCH, A_TETRA_VOICE, A_FILTER,    A_DMR_FILTER, A_CC_SCAN,    A_TS_FILTER,
+                                    A_LOCKOUT,    A_VFO_AB,      A_TONE_SCAN, A_SCAN_LOW,   A_SCAN_HIGH,  A_SWAP,
+                                    A_RX_TO_TX,   A_TX_TO_RX,    A_IDENTIFY,  A_VFO_TO_NEW, A_DETAILS};
 
 static const char *const dmr_filter_names[DMR_FILTERS] = {NULL, "TG", "Ct", "TGL"};
 static const char *const tone_scan_names[TONE_SCAN_TYPES] = {NULL, "CTCSS", "DCS", "iDCS"};
@@ -105,6 +109,7 @@ static bool talkaround = false;
 static codeplug_channel_t channel; // not on the UI task stack
 static settings_t marked;          // channel_actions_mark()
 static bool marked_talkaround;
+static bool marked_tetra_voice;
 static uint8_t marked_tone_scan_type;
 
 bool channel_actions_talkaround(void)
@@ -136,6 +141,15 @@ static bool load_channel(void)
 static bool tone_scan_possible(void)
 {
     return vfo_screen_vfo(vfo_screen_current())->mode == CODEPLUG_MODE_FM;
+}
+
+// the channel or VFO is TETRA (its voice tile)
+static bool tetra_here(void)
+{
+    if (ref() < 0) {
+        return vfo_screen_vfo(vfo_screen_current())->mode == CODEPLUG_MODE_TETRA;
+    }
+    return load_channel() && (channel.mode == CODEPLUG_MODE_TETRA);
 }
 
 static bool talkaround_possible(void)
@@ -201,6 +215,9 @@ void channel_actions_change(int item, int direction)
         }
         case A_TALKAROUND:
             talkaround = (on && talkaround_possible());
+            return;
+        case A_TETRA_VOICE:
+            tetra_radio_set_voice(on);
             return;
         case A_DISTANCE_SORT:
             settings_set_option(BIT_DISTANCE_SORT, on && !in_all_channels());
@@ -354,6 +371,9 @@ bool channel_actions_run(int item, bool confirmed)
         case A_VFO_TO_NEW:
             vfo_to_new_channel();
             break;
+        case A_IDENTIFY:
+            ident_screen_open();
+            break;
         case A_ADD_TO_ZONE:
             if (number_ref > 0) {
                 zone_list_add_to(number_ref);
@@ -375,7 +395,7 @@ static const char *on_off(bool on)
 bool channel_actions_is_bool(int item)
 {
     return (item == A_CC_SCAN) || (item == A_TS_FILTER) || (item == A_DUAL_WATCH) || (item == A_TALKAROUND) ||
-           (item == A_DISTANCE_SORT);
+           (item == A_DISTANCE_SORT) || (item == A_TETRA_VOICE);
 }
 
 void channel_actions_format(int item, char *label, size_t label_size, char *value, size_t value_size)
@@ -392,6 +412,7 @@ void channel_actions_format(int item, char *label, size_t label_size, char *valu
         {A_SCAN_HIGH, TEXT_SCAN_HIGH},         {A_CHANNEL_TO_VFO, TEXT_CHANNELTOVFO},
         {A_VFO_TO_CHANNEL, TEXT_VFOTOCHANNEL}, {A_VFO_TO_NEW, TEXT_VFOTONEWCHANNEL},
         {A_ADD_TO_ZONE, TEXT_TILE_ADD_TO_ZONE},     {A_DETAILS, TEXT_TILE_DETAILS},
+        {A_IDENTIFY, TEXT_IDENTIFY},           {A_TETRA_VOICE, TEXT_TETRA_VOICE},
     };
     const char *shown = "";
 
@@ -441,6 +462,9 @@ void channel_actions_format(int item, char *label, size_t label_size, char *valu
         case A_DUAL_WATCH:
             shown = on_off(dual_watch_is_on());
             break;
+        case A_TETRA_VOICE:
+            shown = on_off(tetra_radio_voice());
+            break;
         case A_TONE_SCAN:
             shown = (!tone_scan_possible() ? text(TEXT_N_A)
                                            : (tone_scan_type ? tone_scan_names[tone_scan_type] : text(TEXT_ALL)));
@@ -477,7 +501,8 @@ int channel_actions_items(uint8_t *items, int max)
     for (size_t i = 0; (i < size) && (count < max); i++) {
         bool of_use = ((list[i] != A_TALKAROUND) || talkaround_possible()) &&
                       ((list[i] != A_DISTANCE_SORT) || !in_all_channels()) &&
-                      ((list[i] != A_TONE_SCAN) || tone_scan_possible());
+                      ((list[i] != A_TONE_SCAN) || tone_scan_possible()) &&
+                      ((list[i] != A_TETRA_VOICE) || tetra_here());
 
         if (of_use) {
             items[count++] = list[i];
@@ -490,6 +515,7 @@ void channel_actions_mark(void)
 {
     marked = settings;
     marked_talkaround = talkaround;
+    marked_tetra_voice = tetra_radio_voice();
     marked_tone_scan_type = tone_scan_type;
 }
 
@@ -502,6 +528,7 @@ void channel_actions_back_to_mark(void)
     }
     settings = marked;
     talkaround = marked_talkaround;
+    tetra_radio_set_voice(marked_tetra_voice);
     tone_scan_type = marked_tone_scan_type;
     if (changed) {
         settings_changed();
@@ -528,6 +555,10 @@ void channel_actions_preview(int item, int steps, char *value, size_t value_size
     }
     if (item == A_DUAL_WATCH) {
         snprintf(value, value_size, "%s", on_off((steps == 0) ? dual_watch_is_on() : (steps > 0)));
+        return;
+    }
+    if (item == A_TETRA_VOICE) {
+        snprintf(value, value_size, "%s", on_off((steps == 0) ? tetra_radio_voice() : (steps > 0)));
         return;
     }
     if ((item == A_SCAN_LOW) || (item == A_SCAN_HIGH)) {

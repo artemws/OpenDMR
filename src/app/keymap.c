@@ -90,6 +90,7 @@ static const action_t actions[KEYMAP_ACTIONS] = {
     // the keys that already turned the dual watch off (dual_watch.c), now also on
     [KEYMAP_DUAL_WATCH] = {TEXT_DUAL_WATCH, BOTH, false, {UI_KEY_RED, SK2, 0, 0}},
     [KEYMAP_TG_LIST] = {TEXT_KEY_TG_LIST, BOTH, false, NO_KEY}, // no keys: no new version (as the monitor)
+    [KEYMAP_IDENTIFY] = {TEXT_IDENTIFY, KEYMAP_SCREEN_VFO, false, NO_KEY}, // the same
 };
 
 static struct {

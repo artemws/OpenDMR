@@ -215,6 +215,7 @@ trx_driver_t trx_fd6818 = {
     .set_frequency = fd68xx_set_frequency,
     .rx_on = rx_on,
     .tune = fd68xx_tune,
+    .tune_tx = fd68xx_tune_tx,
     .transmit_prepare = transmit_prepare,
     .tx_on = tx_on,
     .set_mic_gain = fd68xx_set_mic_gain,
@@ -232,6 +233,7 @@ trx_driver_t trx_fd6818 = {
     .tx_fsk = fd68xx_tx_fsk,
     .tx_baseband = fd68xx_tx_baseband,
     .ssb_baseband = fd68xx_ssb_baseband,
+    .wide_baseband = fd68xx_wide_baseband,
     .rf_gain = fd68xx_rf_gain,
 
     .af_out = fd68xx_af_out,
@@ -241,4 +243,9 @@ trx_driver_t trx_fd6818 = {
     .rx_tone_detected = fd68xx_rx_tone_detected,
     .fsk_rx = fd68xx_fsk_rx,
     .fsk_rx_poll = fd68xx_fsk_rx_poll,
+
+    .freq_count = fd68xx_freq_count,
+    .freq_count_read = fd68xx_freq_count_read,
+    .css_scan = fd68xx_css_scan,
+    .css_scan_read = fd68xx_css_scan_read,
 };

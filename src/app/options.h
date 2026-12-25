@@ -36,6 +36,10 @@ extern const ui_list_t general_options; // general_options.c
 extern const ui_list_t radio_options;   // radio_options.c
 extern const ui_list_t sound_options;   // sound_options.c
 extern const ui_list_t aprs_options;    // aprs_options.c
+// The main menu's APRS (aprs_options.c): its rows by these names (the quick keys keep the settings)
+enum { APRS_MENU_STATIONS, APRS_MENU_SEND_NOW, APRS_MENU_OPTIONS, APRS_MENU_ITEMS };
+extern const ui_item_t aprs_menu_items[APRS_MENU_ITEMS];
+extern const ui_list_t aprs_menu;
 
 // Items shared with the scan page's menu (vfo_screen.c): the scan mode and delay (radio_options.c)
 extern const ui_choice_t options_scan_mode;

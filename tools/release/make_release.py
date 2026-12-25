@@ -37,6 +37,7 @@ TIMEZONE_DATA = 'src/services/timezone-data'
 FILES = {
     'opendmr.bin': 'src/build/opendmr.bin',
     'opendmr_BFUV32.bin': 'src/build/opendmr_BFUV32.bin',
+    'opendmr_data.bin': 'src/build/opendmr_data.bin',  # the firmware data (src/services/fwdata.h): with opendmr.bin
     # The languages folder: the CPS's Languages page writes these to the radio (docs/i18n.md), the user choosing it
     'timezone-data/tzdb.bin': TIMEZONE_DATA + '/tzdb.bin',
     'timezone-data/README.md': TIMEZONE_DATA + '/README.md',

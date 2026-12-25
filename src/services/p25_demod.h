@@ -26,9 +26,9 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// P25 Phase 1 C4FM demodulation from the FM discriminator at 8 kHz (the HR_C7000's recording, as NXDN's, M17's and
-// DMR's): the dibits on the air (status dibits in them) out one by one for p25-core's receiver (p25_rx_dibit()), which
-// finds the frames itself. No OS, no hardware, all integer; also built on the PC (p25_soft).
+// P25 Phase 1 C4FM demodulation from the FM discriminator at 19.2 kHz (the HR_C7000's recording, p25_phy.c AFREC_19K2,
+// as the other software receivers'): the dibits on the air (status dibits in them) out one by one for p25-core's
+// receiver (p25_rx_dibit()), which finds the frames itself. No OS, no hardware, all integer; also built on the PC (p25_soft).
 #ifndef P25_DEMOD_H
 #define P25_DEMOD_H
 
@@ -37,7 +37,7 @@
 
 #include "fsk4.h"
 
-#define P25_DEMOD_RING 1024 // samples kept (128 ms: a symbol is 5/3 of one, an LDU 1440)
+#define P25_DEMOD_RING 2048 // samples kept (107 ms: a symbol is 4 of them)
 #define P25_DEMOD_LOST (-1) // the callback's dibit: the signal lost (the receiver hunts again)
 
 typedef void (*p25_demod_cb)(void *ctx, int dibit);
@@ -56,10 +56,10 @@ typedef struct {
 // Times in samples Q12
 typedef struct {
     fsk4_fir rrc;
-    int32_t hist[FSK4_RRC_TAPS];
-    int32_t buf[P25_DEMOD_RING];
+    int16_t hist[2 * FSK4_RRC_TAPS];
+    int16_t buf[P25_DEMOD_RING];
     fsk4_ring x;
-    uint32_t signs[P25_DEMOD_RING / 32]; // each sample above dc_slow or not (bit n % RING): hunting's first look
+    uint32_t signs[P25_DEMOD_RING / 32]; // each sample above dc_slow or not (fsk4_sign_put()): hunting's first look
     int32_t dc_slow;           // the long-term mean, Q8
     int32_t hunt_t;            // hunting: the next sync start to try
     bool cand;                 // hunting: the best sync among those close together
@@ -77,7 +77,7 @@ typedef struct {
     uint64_t last;             // the last 32 dibits out (2 bits each, the newest lowest)
     const p25_demod_sync *sync;
     int8_t pattern[24];        // the sync's levels
-    uint64_t sign_mask[3], sign_positive[3]; // its symbols' nearest samples (the 3 phases), those positive
+    uint64_t sign_mask, sign_positive; // its symbols (fsk4_sign_window()'s bits), those positive
     p25_demod_cb cb;
     void *ctx;
     uint32_t syncs, lost, relocks, symbols; // counters
@@ -86,5 +86,7 @@ typedef struct {
 void p25_demod_init(p25_demod *d, p25_demod_cb cb, void *ctx);
 void p25_demod_init_sync(p25_demod *d, p25_demod_cb cb, void *ctx, const p25_demod_sync *sync);
 void p25_demod_samples(p25_demod *d, const int16_t *x, int count);
+// the same samples through fsk4_rrc_4800 already (the mode identification's, shared)
+void p25_demod_filtered(p25_demod *d, const int16_t *y, int count);
 
 #endif

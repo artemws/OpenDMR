@@ -36,7 +36,8 @@
  * its timeslot. Then back home. The own ID from the general options is written to the codeplug (kept after power off),
  * then back there. On FM it is the DTMF entry: the digits, * and # type the code, LEFT deletes,
  * the left key sends it (tx_screen_send_dtmf()). On YSF it is the DG-ID entry (0 - 99): the current one shown, the
- * first digit typed replaces it, the left key gives it to the home screen (number_entry_open_dgid()).
+ * first digit typed replaces it, the left key gives it to the home screen (number_entry_open_dgid()); # in that
+ * entry opens the YSF room entry (DTMF # + 5 digits for the hotspot).
  */
 
 #include <stdio.h>
@@ -130,7 +131,7 @@ static void enter(void *arg)
                               : (entry.own_only ? ENTRY_OWN_ID : ((arg == NUMBER_ENTRY_DTMF) ? ENTRY_DTMF : ENTRY_TG));
     if (arg == NUMBER_ENTRY_DGID) {
         entry.type = ENTRY_DGID;
-        entry.own_only = true; // # doesn't change it
+        entry.own_only = true; // # doesn't change its type: it turns into the YSF room entry
         entry.fresh = true;
         set_digits(dgid_current);
     } else if (arg == NUMBER_ENTRY_YSF_ROOM) {
@@ -382,9 +383,15 @@ static bool handle(const ui_event_t *ev)
         take();
         return true;
     }
-    if (press && (ev->key == UI_KEY_HASH) && !entry.own_only) {
-        next_type();
-        return true;
+    if (press && (ev->key == UI_KEY_HASH)) {
+        if (entry.type == ENTRY_DGID) {
+            enter(NUMBER_ENTRY_YSF_ROOM); // this entry becomes the room's (one entry state: not a screen over it)
+            return true;
+        }
+        if (!entry.own_only) {
+            next_type();
+            return true;
+        }
     }
     if (repeat && ((ev->key == UI_KEY_UP) || (ev->key == UI_KEY_DOWN)) && (entry.type != ENTRY_ALL)) {
         // the contacts as the menu lists (down: the next one), the numbers up: + 1
@@ -425,8 +432,10 @@ static void draw_contacts(void)
 
     snprintf(position, sizeof(position), "%d/%d", entry.contact + 1, count);
     bars_draw_title(text(TEXT_UI_SELECT_CONTACT), position);
-    for (int row = 0; row < LIST_VIEW_ROWS; row++) {
-        int at = list_row_index(row, entry.contact, count);
+    int32_t rows = list_view_rows_shown();
+
+    for (int row = 0; row < rows; row++) {
+        int at = list_row_index_n(row, entry.contact, count, rows);
         char name[NAME_SIZE];
         char value[24];
 
@@ -447,7 +456,7 @@ static void draw_contacts(void)
             data.icon = ICONS_TALKGROUP;
             snprintf(value, sizeof(value), "%s %lu", text(TEXT_TG), (unsigned long)contact.id);
         }
-        list_view_draw_row(row, &data);
+        list_view_draw_row_shown(row, &data);
     }
     bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
 }
