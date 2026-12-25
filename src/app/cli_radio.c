@@ -42,6 +42,8 @@
 #include "aprs.h"
 #include "aprs_dmr.h"
 #include "sms.h"
+#include "dmr_ep_glue.h"
+#include "dmr_soft.h"
 #include "dmr.h"
 #include "ysf_radio.h"
 #include "systime.h"
@@ -134,6 +136,72 @@ static void state_sstv(cli_out_t *out)
         cli_put(out, (i == SSTV_SLOT_RX) ? "sstv_slot_rx" : "sstv_slot_tx", "%d %d %u/%u %u", ok ? 1 : 0,
                 ok ? (int)slot.mode : -1, ok ? (unsigned)slot.written : 0u, ok ? (unsigned)slot.frames : 0u,
                 ok ? (unsigned)slot.end : 0xFFu);
+// "ep": DMR Enhanced Privacy receiver diagnostics (docs/dmr-ep.md)
+static void state_ep(cli_out_t *out)
+{
+    const volatile dmr_ep_stats_t *s = dmrEpStats();
+    bool encrypted, ready;
+    uint8_t alg, key_id;
+    uint32_t mi;
+    uint8_t k_alg, k_id, k[5];
+
+    cli_put(out, "ep_keys_in_codeplug", "%d", dmrEpKeysConfigured() ? 1 : 0);
+    for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "ep_key%u", i);
+        if (dmrEpKeyForSlot(i, &k_alg, &k_id, k)) {
+            cli_put(out, name, "alg=%u id=%u", (unsigned)k_alg, (unsigned)k_id);
+        } else {
+            cli_put(out, name, "-");
+        }
+    }
+    dmrEpCallInfo(&encrypted, &ready, &alg, &key_id, &mi);
+    cli_put(out, "ep_call_encrypted", "%d", encrypted ? 1 : 0);
+    cli_put(out, "ep_call_ready", "%d", ready ? 1 : 0);
+    cli_put(out, "ep_call_alg", "%u", (unsigned)alg);
+    cli_put(out, "ep_call_key_id", "%u", (unsigned)key_id);
+    cli_put(out, "ep_call_mi", "%08lX", (unsigned long)mi);
+    cli_put(out, "ep_rx_ints", "%lu", (unsigned long)s->rx_ints);
+    cli_put(out, "ep_rx_voice", "%lu", (unsigned long)s->rx_voice);
+    cli_put(out, "ep_rx_emb_pi_bit", "%lu", (unsigned long)s->rx_emb_pi);
+    cli_put(out, "ep_encrypted_calls", "%lu", (unsigned long)s->encrypted_calls);
+    cli_put(out, "ep_lc_count", "%lu", (unsigned long)s->lc_count);
+    cli_put(out, "ep_lc_last", "flco=%02X fid=%02X so=%02X", (unsigned)s->lc_last[0], (unsigned)s->lc_last[1],
+            (unsigned)s->lc_last[2]);
+    cli_put(out, "ep_pi_count", "%lu", (unsigned long)s->pi_count);
+    cli_put(out, "ep_pi_ours", "%lu", (unsigned long)s->pi_ours);
+    cli_put(out, "ep_pi_no_key", "%lu", (unsigned long)s->pi_no_key);
+    cli_put(out, "ep_field", "ok=%lu bad=%lu", (unsigned long)s->field_ok, (unsigned long)s->field_bad);
+    cli_put(out, "ep_iv", "ok=%lu bad=%lu match=%lu resync=%lu", (unsigned long)s->iv_ok, (unsigned long)s->iv_bad,
+            (unsigned long)s->iv_match, (unsigned long)s->iv_resync);
+    cli_put(out, "ep_late_entries", "%lu", (unsigned long)s->late_entries);
+    cli_put(out, "ep_ready_calls", "%lu", (unsigned long)s->ready_calls);
+    cli_put(out, "ep_keys_read", "ok=%lu failed=%lu", (unsigned long)s->keys_read_ok, (unsigned long)s->keys_read_failed);
+    cli_put(out, "ep_tx", "encrypted=%lu clear_no_slot=%lu clear_no_key=%lu last_slot=%d", (unsigned long)s->tx_encrypted,
+            (unsigned long)s->tx_clear_no_slot, (unsigned long)s->tx_clear_no_key, (int)s->tx_last_slot);
+    {
+        char hex[21];
+        for (int i = 0; i < 10; i++) {
+            sprintf(hex + 2 * i, "%02X", s->pi_last[i]);
+        }
+        cli_put(out, "ep_pi_last", "%s", hex);
+    }
+    cli_put(out, "ep_bursts_decrypted", "%lu", (unsigned long)s->bursts_decrypted);
+    cli_put(out, "ep_bursts_muted", "%lu", (unsigned long)s->bursts_muted);
+    // the software receiver's own counters: audio halves it missed, the longest it was busy and the longest a voice frame took
+    // to decode (us), bursts, syncs, voice lost / found again, EMBs read / not read, calls
+    cli_put(out, "ep_soft", "halves=%lu missed=%lu busy_us_max=%lu dec_us_max=%lu bursts=%lu syncs=%lu lost=%lu relocks=%lu "
+            "emb_ok=%lu emb_bad=%lu calls=%lu", (unsigned long)dmr_soft_stats.halves, (unsigned long)dmr_soft_stats.missed_halves,
+            (unsigned long)dmr_soft_stats.busy_us_max, (unsigned long)dmr_soft_stats.dec_us_max,
+            (unsigned long)dmr_soft_stats.bursts, (unsigned long)dmr_soft_stats.syncs, (unsigned long)dmr_soft_stats.lost,
+            (unsigned long)dmr_soft_stats.relocks, (unsigned long)dmr_soft_stats.emb_ok, (unsigned long)dmr_soft_stats.emb_bad,
+            (unsigned long)dmr_soft_stats.calls);
+    for (int t = 0; t < 16; t++) {
+        if (s->data_ok[t] || s->data_bad[t]) {
+            char name[24];
+            snprintf(name, sizeof(name), "ep_data_type_%d", t);
+            cli_put(out, name, "ok=%lu bad=%lu", (unsigned long)s->data_ok[t], (unsigned long)s->data_bad[t]);
+        }
     }
 }
 
@@ -141,6 +209,7 @@ const cli_state_t cli_radio_states[] = {
     {"radio", state_radio},
     {"aprs", state_aprs},
     {"sms", state_sms},
+    {"ep", state_ep},
     {"ysf", state_ysf},
     {"sstv", state_sstv},
     {NULL, NULL},

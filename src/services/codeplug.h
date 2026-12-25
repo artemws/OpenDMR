@@ -149,9 +149,24 @@ typedef struct {
 #define CODEPLUG_FLAG3_NXDN96    0x02
 #define CODEPLUG_FLAG3_YSF_VW    0x04
 #define CODEPLUG_FLAG4_RX_ONLY   0x04
+// DMR Enhanced Privacy (docs/dmr-ep.md): the key slot (0 - 7, the custom data block CUSTOM_DATA_TYPE_DMR_KEYS) a DMR
+// channel transmits with, in flag3: bit 3 on, the slot in bits 4 - 6, bit 7 a tag (a channel of another CPS with
+// those bits otherwise set is not one). The CPS writes it
+#define CODEPLUG_FLAG3_EP        0x08
+#define CODEPLUG_FLAG3_EP_SLOT   0x70
+#define CODEPLUG_FLAG3_EP_TAG    0x80
+#define CODEPLUG_EP_SLOT_NONE    (-1)
 static inline bool codeplug_channel_p25_trunk(const codeplug_channel_t *channel)
 {
     return (channel->mode == CODEPLUG_MODE_P25) && (channel->flag3 & CODEPLUG_FLAG3_P25_TRUNK);
+}
+static inline int codeplug_channel_ep_slot(const codeplug_channel_t *channel)
+{
+    if ((channel->mode != CODEPLUG_MODE_DMR) ||
+        ((channel->flag3 & (CODEPLUG_FLAG3_EP | CODEPLUG_FLAG3_EP_TAG)) != (CODEPLUG_FLAG3_EP | CODEPLUG_FLAG3_EP_TAG))) {
+        return CODEPLUG_EP_SLOT_NONE;
+    }
+    return (channel->flag3 & CODEPLUG_FLAG3_EP_SLOT) >> 4;
 }
 static inline bool codeplug_channel_nxdn96(const codeplug_channel_t *channel)
 {

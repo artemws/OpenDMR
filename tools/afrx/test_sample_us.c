@@ -20,6 +20,7 @@ uint32_t systime_get_us(void) { return 0; }
 int afrec_read(int16_t out[256], bool *half_end) { (void)out; (void)half_end; return 0; }
 bool afrec_start(uint32_t bw, uint8_t rate) { (void)bw; (void)rate; return true; }
 void afrec_ring(int16_t *ring, uint32_t n) { (void)ring; (void)n; }
+bool afrec_start(uint32_t bw, bool parts) { (void)bw; (void)parts; return true; }
 void afrec_stop(void) {}
 uint32_t afrec_edge_due_us(void) { return 0; }
 bool afrec_edge(uint32_t *us, uint64_t *in_end) { (void)us; (void)in_end; return false; }

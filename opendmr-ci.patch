@@ -1,0 +1,160 @@
+diff -ruN a/.github/workflows/build.yml b/.github/workflows/build.yml
+--- a/.github/workflows/build.yml	1970-01-01 00:00:00.000000000 +0000
++++ b/.github/workflows/build.yml	2026-12-22 02:37:43.603810720 +0000
+@@ -0,0 +1,137 @@
++# Builds the firmware with the repository's own toolchain (README "Building": GCC 13.3.0 csky-elfabiv2 from
++# tools/toolchain/build.sh), runs the host tests, and attaches the images to a release when a tag v* is pushed.
++#
++# The toolchain takes about 45 minutes with 8 cores (more on a 4-core runner), so it is cached by the hash of its build
++# script. A run that finds no cache builds it, and saves it unless it is a pull request. GitHub drops a cache nobody used
++# for 7 days, and a branch sees its own caches and the default branch's, so the weekly run below (on the default branch)
++# keeps one that every branch and pull request can use.
++#
++# Pull requests are built with the plain `pull_request` event: no secrets, a read-only token, whatever the PR changes.
++name: Build
++
++on:
++  push:
++    branches: [develop, main]
++    tags: ["v*"]
++  pull_request:
++    branches: [develop] # pull requests to main are closed by pr-rules.yml
++  schedule:
++    - cron: "30 4 * * 1"
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: build-${{ github.ref }}
++  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
++
++jobs:
++  tests:
++    name: Host tests
++    runs-on: ubuntu-24.04
++    timeout-minutes: 30
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          submodules: recursive # vocoder and p25: the tests that need them are skipped without
++      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
++        with:
++          python-version: "3.12"
++      - name: Install
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y --no-install-recommends gcc libc6-dev
++          python -m pip install pytest numpy pillow
++      - name: Test
++        run: python -m pytest -q
++
++  firmware:
++    name: Firmware
++    runs-on: ubuntu-24.04
++    timeout-minutes: 240
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          submodules: recursive # the firmware is built from vocoder/ and p25/
++
++      # the compiler runs with these libraries, whether it came from the cache or was just built
++      - name: Install
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y --no-install-recommends make libgmp10 libmpfr6 libmpc3
++
++      - name: Toolchain from the cache
++        id: toolchain
++        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
++        with:
++          path: ~/csky-gnu
++          key: csky-gnu-ubuntu-24.04-${{ hashFiles('tools/toolchain/build.sh') }}
++
++      - name: Build the toolchain
++        if: steps.toolchain.outputs.cache-hit != 'true'
++        run: |
++          sudo apt-get install -y --no-install-recommends build-essential texinfo bison flex libgmp-dev libmpfr-dev libmpc-dev wget xz-utils
++          bash tools/toolchain/build.sh
++
++      - name: Save the toolchain
++        if: steps.toolchain.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
++        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
++        with:
++          path: ~/csky-gnu
++          key: csky-gnu-ubuntu-24.04-${{ hashFiles('tools/toolchain/build.sh') }}
++
++      - name: Toolchain
++        run: |
++          echo "$HOME/csky-gnu/bin" >> "$GITHUB_PATH"
++          "$HOME/csky-gnu/bin/csky-elfabiv2-gcc" --version | head -1
++
++      # make runs check-formats, check-alloc and check-cpu on the way (a wrong CPU or a heap call fails the build)
++      - name: Build
++        working-directory: src
++        run: make
++
++      # the usual configurations (the debug groups, RX_CAPTURE, DELAY_LOG) must all still link; the RAM left is printed
++      # (docs/architecture.md)
++      - name: Check the configurations
++        working-directory: src
++        run: make check-configs
++
++      - name: Images
++        working-directory: src/build
++        run: |
++          mkdir -p ../../dist
++          cp opendmr_BFUV32.bin opendmr.bin ../../dist/
++          cd ../../dist
++          sha256sum opendmr_BFUV32.bin opendmr.bin | tee SHA256SUMS
++
++      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: opendmr-firmware-${{ github.sha }}
++          path: dist/
++          if-no-files-found: error
++          retention-days: 30
++
++  release:
++    name: Release
++    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
++    needs: [tests, firmware]
++    runs-on: ubuntu-24.04
++    timeout-minutes: 10
++    permissions:
++      contents: write # the release is made here and nowhere else
++    steps:
++      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          name: opendmr-firmware-${{ github.sha }}
++          path: dist
++      - name: Release
++        env:
++          GH_TOKEN: ${{ github.token }}
++          GH_REPO: ${{ github.repository }}
++          TAG: ${{ github.ref_name }}
++        run: |
++          flags=()
++          case "$TAG" in *-*) flags+=(--prerelease) ;; esac # v0.15.0-rc1 is a pre-release
++          gh release create "$TAG" "${flags[@]}" --verify-tag --title "$TAG" --generate-notes \
++            dist/opendmr_BFUV32.bin dist/opendmr.bin dist/SHA256SUMS
+diff -ruN a/tools/afrx/test_sample_us.c b/tools/afrx/test_sample_us.c
+--- a/tools/afrx/test_sample_us.c	2026-12-22 02:14:41.142623729 +0000
++++ b/tools/afrx/test_sample_us.c	2026-12-22 02:14:41.147527509 +0000
+@@ -17,13 +17,13 @@
+ TickType_t xTaskGetTickCount(void) { return 0; }
+ uint32_t systime_get_us(void) { return 0; }
+ int afrec_read(int16_t out[256], bool *half_end) { (void)out; (void)half_end; return 0; }
+-bool afrec_start(uint32_t bw) { (void)bw; return true; }
++bool afrec_start(uint32_t bw, bool parts) { (void)bw; (void)parts; return true; }
+ void afrec_stop(void) {}
+ bool afrec_half_switched(void) { return false; }
+ volatile uint32_t afrec_half_us;
+ void modem_set_mod_scale(uint32_t scale) { (void)scale; }
+ void overlay_claim(int which) { (void)which; }
+-void overlay_release(int which) { (void)which; }
++void overlay_release(void) {}
+ int p25_phy_tx_begin(bool low_power) { (void)low_power; return -1; }
+ int p25_phy_tx_begin_at(bool low_power, uint32_t at) { (void)low_power; (void)at; return -1; }
+ void p25_phy_tx_end(void) {}

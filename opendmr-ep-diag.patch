@@ -1,0 +1,352 @@
+diff -ruN prev/docs/cli.md cur/docs/cli.md
+--- prev/docs/cli.md	2026-12-20 04:55:42.000000000 +0000
++++ cur/docs/cli.md	2026-12-22 07:14:13.180270809 +0000
+@@ -56,7 +56,9 @@
+ |---|---|---|
+ | `version` | `proto=` `git=` `build=` | The protocol and the firmware build |
+ | `help [GROUP]` | names | The command names (no usage text in the firmware: this page is the usage) |
+-| `state [GROUP]` | key=value | All groups, or one: `ui`, `channel`, `dual`, `radio`, `aprs`, `sms`, `reset`, `counters` |
++| `state [GROUP]` | key=value | All groups, or one: `ui`, `channel`, `dual`, `radio`, `aprs`, `sms`, `ep`, `reset`, `counters` |
++| `ep key arc4\|hytera ID KEY` | ok | A DMR Enhanced Privacy key (ID 0 - 255, KEY 10 hex digits) for this run only, to try without the CPS; the codeplug's keys are read at the first use |
++| `ep clear` | ok | The Enhanced Privacy receiver's counters to zero (`state ep`) |
+ | `set [vfo=A\|B] KEY=VALUE ...` | ok | The VFO or channel shown, or (`vfo=`) that VFO whatever is shown; see below |
+ | `dual on\|off` | ok | The dual watch on or off, as the editing screen's Dual watch tile does it (on: shown over the home screen) |
+ | `key NAME[+NAME] [press\|release\|long]` | ok | A key. NAME: `green red up down left right star hash 0`-`9 sk1 sk2 ptt`; `sk1+star` is star with SK1 held; no kind: pressed and released |
+@@ -155,6 +157,7 @@
+ | `radio` | `receiving transmitting radio dbm signal noise lockouts rf_lock rf_chip rf_name rf_on_air` |
+ | `aprs` | `aprs_via aprs_gateway aprs_flags aprs_lat aprs_lon` |
+ | `sms` | `sms_format` |
++| `ep` | DMR Enhanced Privacy receiver (docs/dmr-ep.md): `ep_keys_in_codeplug ep_key0..7` (algorithm, id: never the key) `ep_call_*` (the call now: encrypted, key found, algorithm, key id, MI) `ep_lc_last` (FLCO, FID, service options of the last LC) `ep_pi_*` (PI headers seen, of an algorithm we do, without a key, the last one's 10 bytes) `ep_bursts_decrypted ep_bursts_muted ep_data_by_type` (data bursts by type: good/bad CRC) |
+ | `ysf` | `ysf_active ysf_src ysf_dst ysf_dgid ysf_has_location ysf_lat ysf_lon`: the last YSF call (the fields stay after it ends), its position from the DT fields |
+ | `reset` | `reset`: why the radio started: `power_on` (nothing kept in RAM through it), `software` (`reboot`, the CPS's restart), `stall` or `exception` (the watchdog after one), `other` (RAM kept, no mark and no record: a quick power off and on, say). The first start after an update that changes the size of `.bss` reads `power_on` (the kept RAM moves); `reset_record`: for a stall what (1 tick, 2 main task) pc tick task ms, for an exception 0x100 + its number, pc psr lr ms (hex, 0 after the others); `watchdog_resets` since the power on; `uptime_ms` |
+ | `counters` | Counted since the start where something is lost, 0 when all went well: `ui_drops` (posts the full UI queue refused; only refused key events are lost: a data change waits for the next one, knob steps are posted again), `flash_timeouts` (a flash erase or program still busy at its time limit), `cable_overruns` `gps_overruns` (times the cable's or the GPS's UART lost bytes, its receive FIFO full: events, not bytes, and a lower bound) |
+diff -ruN prev/src/app/cli_radio.c cur/src/app/cli_radio.c
+--- prev/src/app/cli_radio.c	2026-12-20 04:55:42.000000000 +0000
++++ cur/src/app/cli_radio.c	2026-12-22 07:14:13.601463052 +0000
+@@ -43,6 +43,8 @@
+ #include "systime.h"
+ #include "ssb_tx.h"
+ #include "cli.h"
++#include "dmr_ep.h"
++#include "dmr_ep_glue.h"
+ 
+ /* ---- The state ---- */
+ 
+@@ -103,7 +105,64 @@
+     cli_put(out, "ysf_lon", "%ld", (long)call.longitude_e5);
+ }
+ 
++static void put_hex(cli_out_t *out, const char *key, const volatile uint8_t *b, int n)
++{
++    char text[2 * 16 + 1];
++
++    for (int i = 0; i < n && i < 16; i++) {
++        snprintf(text + (2 * i), 3, "%02X", (unsigned)b[i]);
++    }
++    cli_put(out, key, "%s", text);
++}
++
++// "state ep": what the DMR Enhanced Privacy receiver has seen (dmr_ep_glue.h), to tell why a call is not decrypted
++static void state_ep(cli_out_t *out)
++{
++    const volatile dmr_ep_stats_t *s = dmrEpStats();
++    bool encrypted, ready;
++    uint8_t alg, key_id;
++    uint32_t mi;
++    char types[16 * 24];
++    int at = 0;
++
++    dmrEpCallInfo(&encrypted, &ready, &alg, &key_id, &mi);
++    cli_put(out, "ep_keys_in_codeplug", "%d", dmrEpKeysConfigured() ? 1 : 0);
++    for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
++        uint8_t a, id, key[5];
++        char name[12];
++
++        if (dmrEpKeyForSlot(i, &a, &id, key)) {
++            snprintf(name, sizeof(name), "ep_key%u", i);
++            cli_put(out, name, "alg=%u id=%u", (unsigned)a, (unsigned)id); // never the key itself
++        }
++    }
++    cli_put(out, "ep_call_encrypted", "%d", encrypted ? 1 : 0);
++    cli_put(out, "ep_call_ready", "%d", ready ? 1 : 0);
++    cli_put(out, "ep_call_alg", "%u", (unsigned)alg);
++    cli_put(out, "ep_call_key_id", "%u", (unsigned)key_id);
++    cli_put(out, "ep_call_mi", "%08lX", (unsigned long)mi);
++    cli_put(out, "ep_encrypted_calls", "%lu", (unsigned long)s->encrypted_calls);
++    cli_put(out, "ep_lc_count", "%lu", (unsigned long)s->lc_count);
++    cli_put(out, "ep_lc_last", "flco=%02X fid=%02X so=%02X", (unsigned)s->lc_last[0], (unsigned)s->lc_last[1],
++            (unsigned)s->lc_last[2]);
++    cli_put(out, "ep_pi_count", "%lu", (unsigned long)s->pi_count);
++    cli_put(out, "ep_pi_parsed", "%lu", (unsigned long)s->pi_parsed);
++    cli_put(out, "ep_pi_no_key", "%lu", (unsigned long)s->pi_no_key);
++    put_hex(out, "ep_pi_last", s->pi_last, 10);
++    cli_put(out, "ep_bursts_decrypted", "%lu", (unsigned long)s->bursts_decrypted);
++    cli_put(out, "ep_bursts_muted", "%lu", (unsigned long)s->bursts_muted);
++    types[0] = '\0';
++    for (int t = 0; t < 16; t++) { // data bursts by data type: type:good/bad
++        if (s->data_ok[t] || s->data_bad[t]) {
++            at += snprintf(types + at, sizeof(types) - (size_t)at, "%d:%lu/%lu ", t, (unsigned long)s->data_ok[t],
++                           (unsigned long)s->data_bad[t]);
++        }
++    }
++    cli_put(out, "ep_data_by_type", "%s", types);
++}
++
+ const cli_state_t cli_radio_states[] = {
++    {"ep", state_ep},
+     {"radio", state_radio},
+     {"aprs", state_aprs},
+     {"sms", state_sms},
+@@ -448,7 +507,51 @@
+     reply_accepted(out, radio_sweep_start(&sweep, 0));
+ }
+ 
++// ep clear: the receiver's counters to zero
++static void run_ep_clear(cli_args_t *args, cli_out_t *out)
++{
++    (void)args;
++    dmrEpStatsClear();
++    cli_ok(out);
++}
++
++// ep key arc4|hytera ID KEY10HEX: a key for this run only (the codeplug's are read at the first use), to try without the CPS
++static void run_ep_key(cli_args_t *args, cli_out_t *out)
++{
++    int32_t id;
++    uint8_t *key;
++    uint32_t n;
++    uint8_t alg;
++
++    if (args->count != 3) {
++        cli_error(out, "ep key arc4|hytera ID KEY(10 hex digits)");
++        return;
++    }
++    if (strcmp(args->word[0], "arc4") == 0) {
++        alg = DMR_EP_ARC4;
++    } else if (strcmp(args->word[0], "hytera") == 0) {
++        alg = DMR_EP_ARC4_HYTERA;
++    } else {
++        cli_error(out, "algorithm");
++        return;
++    }
++    if (!cli_number(out, args->word[1], 0, 255, &id) || !cli_hex(out, args->word[2], &key, &n)) {
++        return;
++    }
++    if (n != DMR_EP_KEY_BYTES) {
++        cli_error(out, "key: 10 hex digits");
++        return;
++    }
++    if (!dmrEpKeySet(alg, (uint8_t)id, key)) {
++        cli_error(out, "no room");
++        return;
++    }
++    cli_ok(out);
++}
++
+ const cli_command_t cli_radio_commands[] = {
++    {"ep clear", "", run_ep_clear},
++    {"ep key", "", run_ep_key},
+     {"aprs beacon", "", run_aprs_beacon},
+     {"aprs position", "", run_aprs_position},
+     {"aprs gateway", "", run_aprs_gateway},
+diff -ruN prev/src/dmr/dmr_ep_glue.c cur/src/dmr/dmr_ep_glue.c
+--- prev/src/dmr/dmr_ep_glue.c	2026-12-22 07:14:13.173535428 +0000
++++ cur/src/dmr/dmr_ep_glue.c	2026-12-22 07:14:13.606829597 +0000
+@@ -29,6 +29,7 @@
+ static uint64_t rx_first_mi;         // the MI the call began with (a PI header sent again is not a new call)
+ static uint8_t rx_last_seq;          // the last burst number decrypted, 0: none yet
+ static dmr_ep_t rx_ep;
++static volatile dmr_ep_stats_t stats;
+ 
+ bool dmrEpKeysFromBlock(const uint8_t *block, uint32_t length)
+ {
+@@ -134,9 +135,46 @@
+     rx_last_seq = 0;
+ }
+ 
++const volatile dmr_ep_stats_t *dmrEpStats(void)
++{
++    return &stats;
++}
++
++void dmrEpStatsClear(void)
++{
++    memset((void *)&stats, 0, sizeof(stats));
++}
++
++void dmrEpNoteData(uint8_t data_type, bool crc_ok)
++{
++    if (data_type < 16) {
++        if (crc_ok) {
++            stats.data_ok[data_type]++;
++        } else {
++            stats.data_bad[data_type]++;
++        }
++    }
++}
++
++void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi)
++{
++    *encrypted = rx_encrypted;
++    *ready = rx_ready;
++    *alg = rx_alg;
++    *key_id = rx_key_id;
++    *mi = (uint32_t)rx_first_mi;
++}
++
+ void dmrEpRxLc(const uint8_t *lc)
+ {
++    stats.lc_count++;
++    stats.lc_last[0] = lc[0];
++    stats.lc_last[1] = lc[1];
++    stats.lc_last[2] = lc[2];
+     if ((lc[0] == FLCO_GROUP || lc[0] == FLCO_UNIT_TO_UNIT) && lc[1] == LC_FID_MOTOROLA && (lc[2] & LC_SO_PRIVACY)) {
++        if (!rx_encrypted) {
++            stats.encrypted_calls++;
++        }
+         rx_encrypted = true;
+     }
+ }
+@@ -148,11 +186,17 @@
+ 
+     for (int i = 0; i < 10; i++) { // MODEM_RX_RAM: byte by byte
+         pi[i] = pi10[i];
++        stats.pi_last[i] = pi[i];
++    }
++    stats.pi_count++;
++    if (!rx_encrypted) {
++        stats.encrypted_calls++;
+     }
+     rx_encrypted = true; // a PI header, whatever it holds, is an encrypted call
+     if (!dmr_ep_pi_parse(pi, &p)) {
+         return; // not an Enhanced Privacy we do: encrypted, never ready, the burst muted
+     }
++    stats.pi_parsed++;
+     rx_pi = p;
+     rx_pi_pending = true;
+ }
+@@ -198,6 +242,9 @@
+             const ep_key_t *k = find_key(p.alg, p.key_id);
+ 
+             rx_ready = false;
++            if (k == NULL) {
++                stats.pi_no_key++;
++            }
+             if (k != NULL) {
+                 dmr_ep_init(&rx_ep, p.alg, k->key, p.mi);
+                 rx_alg = p.alg;
+@@ -209,6 +256,7 @@
+         }
+     }
+     if (!rx_ready || seq < 1 || seq > 6) {
++        stats.bursts_muted++;
+         return false;
+     }
+     // Burst F was lost if the numbers fell back without passing it: the MI steps all the same
+@@ -219,9 +267,11 @@
+         xor_ctx_t ctx = {&rx_ep, 3u * (unsigned)(seq - 1) + i};
+ 
+         if (!vocoderMapFrameBits(burst + 9 * i, xor_frame, &ctx)) {
++            stats.bursts_muted++;
+             return false;
+         }
+     }
++    stats.bursts_decrypted++;
+     rx_last_seq = seq;
+     if (seq == 6) {
+         dmr_ep_next_superframe(&rx_ep);
+diff -ruN prev/src/dmr/dmr_ep_glue.h cur/src/dmr/dmr_ep_glue.h
+--- prev/src/dmr/dmr_ep_glue.h	2026-12-22 07:14:13.173557871 +0000
++++ cur/src/dmr/dmr_ep_glue.h	2026-12-22 07:14:13.606819010 +0000
+@@ -44,4 +44,26 @@
+ // makes): decrypted in place. false: encrypted and no key / no MI yet / not ours: play nothing
+ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq);
+ 
++// What the receiver has seen since the start, for the cable's "state ep" (and "ep clear"): nothing here decides anything
++typedef struct {
++    uint32_t lc_count;            // valid LCs told (voice LC header, embedded)
++    uint8_t lc_last[3];           // the last one's FLCO, FID and service options
++    uint32_t encrypted_calls;     // calls told encrypted (the LC's privacy bit with FID 0x10, or a PI header)
++    uint32_t pi_count;            // PI headers (data type 0, CRC good)
++    uint32_t pi_parsed;           // ... of an algorithm we do
++    uint32_t pi_no_key;           // ... and no key of its algorithm and id
++    uint8_t pi_last[10];          // the last PI header's 10 bytes, as the chip gave them
++    uint32_t bursts_decrypted;
++    uint32_t bursts_muted;        // of an encrypted call, played as silence
++    uint32_t data_ok[16];         // data bursts by data type, CRC good / bad
++    uint32_t data_bad[16];
++} dmr_ep_stats_t;
++
++const volatile dmr_ep_stats_t *dmrEpStats(void);
++void dmrEpStatsClear(void);
++// A data burst came: its data type (0 PI header, 1 voice LC header, 2 terminator ...) and if the chip's CRC held
++void dmrEpNoteData(uint8_t data_type, bool crc_ok);
++// The current call, for "state ep": encrypted / key found and MI known / the key's algorithm and id / its MI
++void dmrEpCallInfo(bool *encrypted, bool *ready, uint8_t *alg, uint8_t *key_id, uint32_t *mi);
++
+ #endif
+diff -ruN prev/src/dmr/hr_c7000.c cur/src/dmr/hr_c7000.c
+--- prev/src/dmr/hr_c7000.c	2026-12-22 07:14:13.173995428 +0000
++++ cur/src/dmr/hr_c7000.c	2026-12-22 07:14:13.606662152 +0000
+@@ -1092,6 +1092,10 @@
+ 	{
+ 		// DMR Enhanced Privacy: the voice LC header says if the call is encrypted, the PI header (data type 0, its CRC
+ 		// with PI_CRC_MASK by the chip) which key and the MI: docs/dmr-ep.md
++		if (rxSyncClass == SYNC_CLASS_DATA)
++		{
++			dmrEpNoteData(rxDataType, hrc7000CrcIsValid());
++		}
+ 		if ((rxSyncClass == SYNC_CLASS_DATA) && hrc7000CrcIsValid() && ((rxDataType == 0) || (rxDataType == 1)))
+ 		{
+ 			uint8_t ram[LC_DATA_LENGTH];
+diff -ruN prev/tests/firmware/dmr_ep_glue_test.c cur/tests/firmware/dmr_ep_glue_test.c
+--- prev/tests/firmware/dmr_ep_glue_test.c	2026-12-22 07:14:13.174675548 +0000
++++ cur/tests/firmware/dmr_ep_glue_test.c	2026-12-22 07:14:13.629182423 +0000
+@@ -272,6 +272,47 @@
+     memcpy(copy, clear, 27);
+     CHECK(dmrEpRxBurst(copy, 2) && memcmp(copy, clear, 27) == 0);
+ 
++    // the counters of "state ep"
++    {
++        const volatile dmr_ep_stats_t *st = dmrEpStats();
++        const uint8_t lc_hytera_like[9] = {0x00, 0x68, 0x40, 0, 0, 1, 0, 0, 2};
++        bool encrypted, ready;
++        uint8_t alg, id;
++        uint32_t mi;
++
++        CHECK(dmrEpKeySet(DMR_EP_ARC4, 1, key)); // the codeplug's slot 0 was emptied above
++        dmrEpStatsClear();
++        CHECK(st->pi_count == 0 && st->bursts_decrypted == 0 && st->lc_count == 0);
++        dmrEpRxReset();
++        dmrEpRxLc(lc_hytera_like); // another FID: counted and remembered, not an encrypted call
++        CHECK(st->lc_count == 1 && st->lc_last[1] == 0x68 && st->lc_last[2] == 0x40 && st->encrypted_calls == 0);
++        dmrEpRxLc(lc_enc);
++        CHECK(st->encrypted_calls == 1 && st->lc_last[1] == 0x10);
++        send_pi(DMR_EP_ARC4, 1, 0x0A0B0C0D);
++        CHECK(st->pi_count == 1 && st->pi_parsed == 1 && st->pi_no_key == 0 && st->pi_last[0] == 0x21 && st->pi_last[1] == 0x10 &&
++              st->pi_last[3] == 0x0A);
++        {
++            tx_t t;
++            uint8_t b[27];
++
++            dmr_ep_init(&t.ep, DMR_EP_ARC4, key, 0x0A0B0C0D);
++            tx_burst(&t, 1, b);
++            CHECK(dmrEpRxBurst(b, 1));
++        }
++        CHECK(st->bursts_decrypted == 1 && st->bursts_muted == 0);
++        dmrEpCallInfo(&encrypted, &ready, &alg, &id, &mi);
++        CHECK(encrypted && ready && alg == DMR_EP_ARC4 && id == 1 && mi == 0x0A0B0C0D);
++        dmrEpRxReset();
++        send_pi(DMR_EP_ARC4, 77, 1); // no such key
++        CHECK(!dmrEpRxBurst(copy, 1) && st->pi_no_key == 1 && st->bursts_muted == 1);
++        dmrEpNoteData(0, true);
++        dmrEpNoteData(0, false);
++        dmrEpNoteData(1, true);
++        CHECK(st->data_ok[0] == 1 && st->data_bad[0] == 1 && st->data_ok[1] == 1);
++        dmrEpStatsClear();
++        CHECK(st->pi_count == 0 && st->data_ok[0] == 0 && st->bursts_muted == 0);
++    }
++
+     printf(fails ? "dmr_ep_glue: %d FAILED\n" : "dmr_ep_glue: all passed\n", fails);
+     return fails ? 1 : 0;
+ }

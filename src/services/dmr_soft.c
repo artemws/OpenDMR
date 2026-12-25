@@ -83,6 +83,8 @@
 #include "voice_play.h"
 #include "dmr_demod.h"
 #include "dmr_l2.h"
+#include "dmr_ep_glue.h" // DMR Enhanced Privacy (ARC4): the receiver hooks, as in hr_c7000.c
+#include "dmr_ep.h"      // DMR Enhanced Privacy: the cipher and the on-air fields (transmit)
 #include "dmr_soft.h"
 #include "ambe.h"
 #include "dmr_data.h"
@@ -214,6 +216,7 @@ static void call_end(int ts)
     s->pos = -1;
     if (playing == ts) {
         playing = -1;
+        dmrEpRxReset(); // EP: clean cipher state for the next call
         voice_play_end(); // what is queued played out, then the speaker off
         dmr_call_over();
         dmr_soft_call_beeps(false);
@@ -247,6 +250,7 @@ static void call_lc(int ts, const uint8_t lc[9], uint8_t cc)
         dmr_soft_stats.calls++;
         if (playing < 0) {
             playing = ts;
+            dmrEpRxReset(); // EP: a new call played, clean cipher state before its LC marks it
             vocoderReset();
             voice_play_prepare(); // the speaker on while the voice comes (the header is before it)
             dmr_soft_call_beeps(true);
@@ -254,13 +258,19 @@ static void call_lc(int ts, const uint8_t lc[9], uint8_t cc)
     }
     if (playing == ts) {
         dmr_lc_heard(lc, (uint8_t)ts, cc);
+        dmrEpRxLc(lc); // EP: FID 0x10 + the privacy bit of the service options mark the played call encrypted
+        dmr_lc_heard(lc, (uint8_t)ts);
     }
 }
 
-static void voice(const uint8_t b[DMR_BURST_BYTES])
+static void voice(const uint8_t b[DMR_BURST_BYTES], uint8_t seq)
 {
     uint8_t ambe[3][DMR_AMBE_BYTES];
     dmr_voice_frames(b, ambe);
+    // EP: decrypt the 3 AMBE frames in place; false = encrypted, no key / no MI yet -> play nothing
+    if (!dmrEpRxBurst((uint8_t *)ambe, seq)) {
+        return;
+    }
     uint32_t t0 = systime_get_us();
     for (int f = 0; f < 3; f++) {
         int16_t *out = voice_play_frame();
@@ -481,6 +491,13 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             dmr_soft_stats.headers++;
             p25_ev_log(42, (uint16_t)ts); // the delay log (p25_radio.c): a voice LC header received
             call_lc(ts, lc, cc);
+            call_lc(ts, lc);
+        } else if ((dt == DMR_DT_PI_HEADER) && dmr_bptc196(b->bits, lc) &&
+                   (((settingsUsbMode != USB_MODE_HOTSPOT) && settingsIsOptionBitSet(BIT_DMR_CRC_IGNORED)) ||
+                    dmr_crc_ccitt_check(lc, 0x6969))) { // PI: CRC-CCITT over 10 octets, mask 0x6969 (PI_CRC_MASK)
+            if (playing == ts) {
+                dmrEpRxPiHeader(lc); // EP: alg / key id / MI of the played call, between its LC header and burst A
+            }
         } else if ((dt == DMR_DT_TERMINATOR_LC) && dmr_bptc196(b->bits, lc) &&
                    lc_crc_ok(lc, DMR_MASK_TERMINATOR_LC)) {
             dmr_soft_stats.terminators++;
@@ -515,6 +532,9 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             }
             s->cc = cc;
             dmr_embedded(b->bits, frag);
+            if ((s->pos == 5) && (playing == ts)) {
+                dmrEpRxField(frag); // EP: an encrypted call's burst F carries its algorithm and key id (no LC fragment)
+            }
             if (dmr_emb_lc_add(&s->emb, lcss, frag, lc)) {
                 dmr_soft_stats.emb_lcs++;
                 call_lc(ts, lc, cc);
@@ -537,7 +557,7 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
             if ((rx_voice_logged < 3) || dmr_soft_log_all_voice) {
                 p25_ev_log(43, (uint16_t)rx_voice_logged++); // a voice burst received, before its decoding
             }
-            voice(b->bits);
+            voice(b->bits, (uint8_t)(s->pos + 1)); // s->pos 0..5 = burst A..F
         }
     }
 }
@@ -644,6 +664,35 @@ static void put_burst(const uint8_t b[DMR_BURST_BYTES])
     dmr_soft_tx_stats[1]++;
 }
 
+// EP transmit: a fresh MI per over (nonzero: the ARC4 LFSR locks at 0), seeded from the clock
+static uint32_t ep_new_mi(void)
+{
+    static uint32_t s = 0x12345678u;
+    s ^= systime_get_us();
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s ? s : 0x9E3779B9u;
+}
+
+// EP: encrypt one AMBE frame's 49 bits in place (the FEC off and on by vocoderMapFrameBits)
+typedef struct {
+    const dmr_ep_t *ep;
+    unsigned frame;     // 3 * burst + frame in it
+    unsigned burst, k;  // the burst 0..5 (A..F) and the frame 0..2
+    bool iv;            // ARC4: the next superframe's MI goes in the last 4 bits of the frame (late entry, and the radios
+    uint32_t next_mi;   // that follow the voice's IV keep in step by it)
+} ep_tx_ctx_t;
+
+static void ep_tx_frame(void *vctx, uint8_t d49[49])
+{
+    const ep_tx_ctx_t *c = vctx;
+    dmr_ep_xor_frame(c->ep, c->frame, d49);
+    if (c->iv) {
+        dmr_ep_iv_embed_frame(c->next_mi, c->burst, c->k, d49); // after the encryption: those bits are not voice
+    }
+}
+
 // rmo: repeater mode, the transmitter keyed at once, its timing from reset_at (rmo_plan()); else direct mode
 static void soft_transmit(bool rmo, uint32_t reset_at)
 {
@@ -661,12 +710,35 @@ static void soft_transmit(bool rmo, uint32_t reset_at)
     bool send_gps = (settings.location_lat != SETTINGS_UNITIALISED_LOCATION_LAT) &&
                     ((getCurrentTATxFlag() & TA_TX_APRS) != 0);
 
+    // EP transmit: the channel's key slot (CPS Encryption page, codeplug flag3), its key, a fresh MI per over
+    int ep_slot = codeplug_channel_ep_slot(currentChannelData);
+    uint8_t ep_alg = 0, ep_key_id = 0, ep_key[DMR_EP_KEY_BYTES];
+    bool ep = (ep_slot != CODEPLUG_EP_SLOT_NONE) &&
+              dmrEpKeyForSlot((unsigned)ep_slot, &ep_alg, &ep_key_id, ep_key);
+    dmrEpNoteTx(ep_slot, ep); // state ep: why a transmission went out in the clear
+    static dmr_ep_t ep_tx; // one transmission at a time: off the stack (the encoder takes most of it)
+    uint8_t ep_f_field[4] = {0, 0, 0, 0};
+    if (ep) {
+        dmr_ep_init(&ep_tx, ep_alg, ep_key, ep_new_mi());
+        if (ep_alg == DMR_EP_ARC4) {
+            uint32_t f = dmr_ep_burst_f_field(ep_alg, ep_key_id);
+            ep_f_field[0] = (uint8_t)(f >> 24);
+            ep_f_field[1] = (uint8_t)(f >> 16);
+            ep_f_field[2] = (uint8_t)(f >> 8);
+            ep_f_field[3] = (uint8_t)f;
+        }
+    }
+
     if (send_gps) {
         dmr_gps_info_lc_make(gps_lc, settings.location_lat, settings.location_lon);
         dmr_emb_lc_make(gps_lc, gps_frags);
     }
 
     dmr_lc_make(lc, pc ? DMR_FLCO_UNIT : DMR_FLCO_GROUP, 0, trxTalkGroupOrPcId & 0xFFFFFF, trxDMRID);
+    if (ep) {
+        lc[1] = DMR_EP_MFID_ARC4; // FID 0x10: the Motorola feature set (both ARC4 flavours)
+        lc[2] |= 0x40;            // service options: the privacy bit
+    }
     dmr_emb_lc_make(lc, frags);
     vocoderReset();
     afrx_fifo_prepare(MODEM_MOD_SCALE_ONE); // the modem's 4FSK level as calibrated: DMR's +-1944 Hz
@@ -678,6 +750,15 @@ static void soft_transmit(bool rmo, uint32_t reset_at)
     for (int i = 0; i < TX_HEADERS; i++) {
         put_burst(b);
         p25_ev_log(33, (uint16_t)i); // the delay log (p25_radio.c): a voice LC header into the FIFO
+    }
+    if (ep) { // the PI header (data type 0) once per over, between the LC header and burst A
+        dmr_ep_pi_t pi = {.alg = ep_alg, .key_id = ep_key_id, .mi = ep_tx.mi,
+                          .dst = trxTalkGroupOrPcId & 0xFFFFFF};
+        uint8_t pi10[10];
+        dmr_ep_pi_build(&pi, pi10);
+        dmr_crc_ccitt_make(pi10, 0x6969, full); // PI CRC-CCITT, mask 0x6969 (PI_CRC_MASK)
+        dmr_burst_data(b, full, cc, DMR_DT_PI_HEADER, DMR_SYNC_MS_DATA);
+        put_burst(b);
     }
     bool keyed = false;
     if (rmo) { // on the repeater's time line: keyed now (the PA kept off until our first burst), the header first,
@@ -738,6 +819,13 @@ static void soft_transmit(bool rmo, uint32_t reset_at)
             vTaskDelay(pdMS_TO_TICKS(2));
             continue;
         }
+        if (ep) { // encrypt this frame's 49 bits (frame 3*pos+nf of the superframe), the FEC off and on
+            ep_tx_ctx_t c = {&ep_tx, (unsigned)(3 * pos + nf), (unsigned)pos, (unsigned)nf, ep_alg == DMR_EP_ARC4,
+                             (ep_alg == DMR_EP_ARC4) ? dmr_ep_mi_next_arc4((uint32_t)ep_tx.mi) : 0};
+            if (!vocoderMapFrameBits(ambe[nf], ep_tx_frame, &c)) {
+                memcpy(ambe[nf], silence, DMR_AMBE_BYTES); // never send clear if the cipher could not run
+            }
+        }
         if (++nf < 3) {
             continue;
         }
@@ -748,9 +836,11 @@ static void soft_transmit(bool rmo, uint32_t reset_at)
             // Alternate the base LC and the GPS Info LC in the embedded signalling, as the engine alternates its
             // talker alias phases: every other superframe carries the four GPS fragments in bursts B - E.
             const uint8_t (*emb)[4] = (send_gps && ((sf % 2) == 0)) ? gps_frags : frags;
-
-            dmr_burst_voice_emb(b, (const uint8_t(*)[DMR_AMBE_BYTES])ambe, cc, 0, lcss[pos - 1],
-                                (pos < 5) ? emb[pos - 1] : null_frag);
+            const uint8_t *frag = (pos < 5) ? emb[pos - 1] : null_frag;
+            if (ep && (ep_alg == DMR_EP_ARC4) && (pos == 5)) {
+                frag = ep_f_field; // burst F: the algorithm + key id field, not an LC
+            }
+            dmr_burst_voice_emb(b, (const uint8_t(*)[DMR_AMBE_BYTES])ambe, cc, 0, lcss[pos - 1], frag);
         }
         put_burst(b);
         if (tx_voice_logged < 3) {
@@ -759,6 +849,9 @@ static void soft_transmit(bool rmo, uint32_t reset_at)
         pos = (pos + 1) % 6;
         if (pos == 0) {
             sf++; // a superframe finished (A + B - F)
+            if (ep) {
+                dmr_ep_next_superframe(&ep_tx); // the MI stepped, the keystream remade
+            }
         }
     }
     if (keyed) {
