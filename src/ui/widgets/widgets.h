@@ -89,9 +89,8 @@ void card_draw_faded(int32_t y0, int32_t y1, int32_t radius, bool has_edge, uint
 uint16_t card_edge_dimmed(uint16_t edge);
 
 // A banner above the bottom bar (ui_notify_banner()): a white card, a blue badge with a map pin, title bold on the
-// left, right in blue on the right (whole), line dim under them; each cut to its room. menu: the menu key's mark at
-// the line's right end (the key does something on it)
-void card_banner_draw(const char *title, const char *right, const char *line, bool menu);
+// left, right in blue on the right (whole), line dim under them; each cut to its room
+void card_banner_draw(const char *title, const char *right, const char *line);
 
 // A card y .. y + h - 1 with a compass on the left, its arrow to bearing (degrees, 0 north), distance large on the
 // right and direction under it (an APRS station: aprs_station.c)
@@ -201,19 +200,11 @@ typedef enum {
     BARS_KEY_ARROWS = 0, // the four arrows' mark
     BARS_KEY_KNOB,       // the knob's mark
     BARS_KEY_MENU,       // the menu key (left)
-    BARS_KEY_BACK,       // the back key (right)
-    BARS_KEY_ARROWS_KNOB, // the arrows' mark and the knob's: the arrows lit and the knob do the same thing
-    BARS_KEY_PTT          // the PTT, by name (the SSTV page: it sends the image)
+    BARS_KEY_BACK        // the back key (right)
 } bars_key_t;
-// The arrows lit in the arrows' mark (bars_hint_t.arrows): the others dim; none given: all lit
-#define BARS_ARROW_UP    0x01
-#define BARS_ARROW_DOWN  0x02
-#define BARS_ARROW_LEFT  0x04
-#define BARS_ARROW_RIGHT 0x08
 typedef struct {
     bars_key_t key;
     const char *action;
-    uint8_t arrows; // BARS_KEY_ARROWS / _KNOB: BARS_ARROW_x of the arrows that do it; 0: all
 } bars_hint_t;
 void bars_draw_hints(const bars_hint_t *left, const bars_hint_t *middle, const bars_hint_t *right);
 // Or a message across it, centred, in colour (the CPS: keep the cable in)
@@ -227,7 +218,7 @@ typedef struct {
     const char *name;
     uint8_t removed; // CHANNEL_PANEL_x rows left out (an option hides them): their room goes to the name
     const char *frequency;    // receive, e.g. "438.50000" ("MHz" and the RX label drawn after)
-    const char *tx_frequency; // transmit, e.g. "433.50000"; NULL: no line, its room to the others (receive only, #648)
+    const char *tx_frequency; // transmit, e.g. "433.50000", or "--" (receive only); NULL: no line
     const scan_card_t *scan;  // the scan's card in the transmit frequency's place; NULL: none
     icons_id_t line_icon;  // ICONS_COUNT: none (no line either, unless line_right)
     const char *line_text;
@@ -235,8 +226,8 @@ typedef struct {
     const char *line_right;  // right aligned on the line, in the label colour (P25: the NAC); NULL: none
     bool line_right_squelch; // line_right is the squelch: ICONS_SQUELCH before it
     bool line_right_monitor; // and the monitor is on (#313): ICONS_SOUND instead, both in the warning colour
-    const char *line_distance; // the channel from us ("12.3km NE", position.c), ICONS_LOCATION chip; NULL: none
-    bool own_position;         // the own GPS position row (own_position_draw()), over the recent callers
+    bool line_locked; // DMR Enhanced Privacy: the call received or the transmission now going out is encrypted
+                      // (dmr_ep_glue.h); a padlock chip, after line_text / line_detail, before line_right
     const char *recent[CHANNEL_PANEL_RECENT];        // the last heard callers ("EA1ABC John"); NULL: no row
     const char *recent_detail[CHANNEL_PANEL_RECENT]; // after the caller: the talk group or "PC"; NULL: none
     const char *recent_when[CHANNEL_PANEL_RECENT];   // right aligned on the row, e.g. "3 min"
@@ -249,17 +240,8 @@ typedef struct {
 #define CHANNEL_PANEL_FREQUENCIES 0x02 // RX and TX
 #define CHANNEL_PANEL_LINE        0x04 // the separator and the talk group / tone line
 #define CHANNEL_PANEL_RECENT_ROWS 0x08
-#define CHANNEL_PANEL_POSITION    0x10 // the own GPS position row
 
 void channel_panel_draw(const channel_panel_data_t *data);
-
-// The own GPS position (Display options -> My position, #681) as the home and transmit screens show it: degrees,
-// minutes and seconds ("34°36'13\"S 58°22'54\"W", true), else "GPS --" (no fix) or "GPS Off" (false); drawn centred
-// on the row y .. y + h in the warning colour, in font (17 px when too wide)
-#define OWN_POSITION_ROW_H     26 // 20 px
-#define OWN_POSITION_ROW_SMALL 21 // 17 px
-bool own_position_text(char *out, size_t size);
-void own_position_draw(int32_t y, int32_t h, const font_t *font);
 
 // ---- Column layout (layout.c): rows one under the other; the room of those left out goes to the one that grows ----
 typedef struct {
@@ -318,14 +300,6 @@ void s_meter_draw_column(int32_t x, int32_t y, int32_t w, int32_t h, const s_met
 #define LIST_VIEW_ROW_HEIGHT 28 // 9 rows end at 286: the hint bar under them
 #define LIST_VIEW_TOP        34
 
-// The menus' font size (Display options, extra_options_font_size()): the list screens (ui/list.c and the screens
-// that draw with list_view_draw_row_shown()) show fewer, taller rows of a larger font, the same screenful:
-// Normal (17 px, 9 rows of 28) or Large (20 px, 7 of 36)
-int32_t list_view_rows_shown(void);
-int32_t list_view_row_height_shown(void);
-const font_t *list_view_font_shown(void);       // the size's font
-const font_t *list_view_small_font_shown(void); // one size smaller (a long name or value is cut in it)
-
 #define LIST_VIEW_ROWS2       5 // two-line rows (e.g. last heard) between the title and the soft keys
 #define LIST_VIEW_ROW2_HEIGHT 44
 
@@ -346,8 +320,6 @@ typedef struct {
 } list_view_row_t;
 
 void list_view_draw_row(int32_t row, const list_view_row_t *data);  // row 0 (top) .. LIST_VIEW_ROWS - 1
-// The same at the chosen font size (above): row 0 .. list_view_rows_shown() - 1 (the menu lists)
-void list_view_draw_row_shown(int32_t row, const list_view_row_t *data);
 // The same row at y (rows y .. y + LIST_VIEW_ROW_HEIGHT - 1) on a screen of its own layout; separator: the line under
 void list_view_draw_row_at(int32_t y, const list_view_row_t *data, bool separator);
 // The swatch of a row in any colour (native format), drawn after the row

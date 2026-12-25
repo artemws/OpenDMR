@@ -24,6 +24,7 @@ static uint8_t keys_failed;       // reads that failed so far
 static bool keys_configured; // and there was one
 
 static volatile bool rx_encrypted;   // the call is encrypted (the LC or a PI header said so)
+static volatile bool tx_encrypted_now; // the transmission now going out, set at its start (dmrEpNoteTx)
 static volatile bool rx_pi_pending;  // a PI header came (the interrupt), the foreground has not used it yet
 static dmr_ep_pi_t rx_pi;            // ... which
 static bool rx_ready;                // the cipher is set up for this call: key found, MI known
@@ -388,6 +389,7 @@ void dmrEpStatsClear(void)
 
 void dmrEpNoteTx(int slot, bool encrypted)
 {
+    tx_encrypted_now = encrypted;
     if (encrypted) {
         stats.tx_encrypted++;
     } else if (slot < 0) {
@@ -396,6 +398,11 @@ void dmrEpNoteTx(int slot, bool encrypted)
         stats.tx_clear_no_key++;
     }
     stats.tx_last_slot = (int8_t)slot;
+}
+
+bool dmrEpTxIsEncrypted(void)
+{
+    return tx_encrypted_now;
 }
 
 void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi)

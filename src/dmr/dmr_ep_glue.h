@@ -40,6 +40,9 @@ void dmrEpRxLc(const uint8_t *lc);
 void dmrEpRxPiHeader(const uint8_t *pi10);
 // An encrypted call is on (what the engine must not play as it is)
 bool dmrEpRxIsEncrypted(void);
+// The transmission now going out (set by dmrEpNoteTx at its start): read only while actually transmitting
+// (radio_is_transmitting()); meaningless, and not read, once it has ended
+bool dmrEpTxIsEncrypted(void);
 // One voice burst (3 frames, 27 bytes) of burst number seq 1..6 (A..F), from the radio (not the silence the engine
 // makes): decrypted in place. false: encrypted and no key / no MI yet / not ours: play nothing
 bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq);
