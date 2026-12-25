@@ -334,7 +334,7 @@ int main(void)
             int good_from = -1;
 
             dmr_ep_init(&t.ep, DMR_EP_ARC4, k11, 0x2BCDEF01);
-            for (int sf = 0; sf < 6; sf++) {
+            for (int sf = 0; sf < 4; sf++) {
                 bool all = true;
 
                 for (unsigned seq = 1; seq <= 6; seq++) {
@@ -347,10 +347,49 @@ int main(void)
                     good_from = sf;
                 }
             }
-            CHECK(good_from == 2 && st->iv_resync == 1);
+            // wrong from the start, right from the superframe after the first one's IV is read (one clean read is enough)
+            CHECK(good_from == 1 && st->iv_resync == 1);
         }
 
-        // no PI header, burst F's field and two IVs in a row: in from the third superframe
+        // a whole superframe missed outright (the demodulator lost lock and relocked later, not just one burst): the
+        // next superframe received resyncs at once, with no multi-superframe recovery needed
+        dmrEpStatsClear();
+        dmrEpRxReset();
+        dmrEpRxLc(lc_enc);
+        send_pi(DMR_EP_ARC4, 0x11, 0x55667788);
+        {
+            tx_t t;
+            uint8_t b[27];
+
+            dmr_ep_init(&t.ep, DMR_EP_ARC4, k11, 0x55667788);
+            for (unsigned seq = 1; seq <= 6; seq++) { // superframe 0: received fine
+                tx_burst(&t, seq, b);
+                CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
+            }
+            dmr_ep_next_superframe(&t.ep);
+            for (int lost = 0; lost < 3; lost++) { // superframes 1 - 3: nothing at all arrives (demodulator out of lock)
+                dmr_ep_next_superframe(&t.ep);
+            }
+            // superframe 4: the first to arrive since the loss, decrypted wrongly (it was begun out of sync: the glitch
+            // a resync cannot avoid, one superframe of it), but the voice's IV in it resyncs by its end
+            for (unsigned seq = 1; seq <= 6; seq++) {
+                tx_burst(&t, seq, b);
+                CHECK(dmrEpRxBurst(b, (uint8_t)seq));
+            }
+            CHECK(st->iv_resync == 1); // resynced already, from superframe 4's own IV
+            dmr_ep_next_superframe(&t.ep); // the transmitter moves on to the superframe after the one just received
+            // superframe 5 onward: correct again, with no further resync needed
+            for (int sf = 0; sf < 2; sf++) {
+                for (unsigned seq = 1; seq <= 6; seq++) {
+                    tx_burst(&t, seq, b);
+                    CHECK(dmrEpRxBurst(b, (uint8_t)seq) && same_plain(b, &t));
+                }
+                dmr_ep_next_superframe(&t.ep);
+            }
+        }
+        CHECK(st->iv_resync == 1);
+
+        // no PI header, burst F's field and one IV: in from the second superframe
         dmrEpStatsClear();
         dmrEpRxReset();
         dmrEpRxLc(lc_enc);
@@ -375,7 +414,7 @@ int main(void)
                 }
                 dmr_ep_next_superframe(&t.ep);
             }
-            CHECK(first_ok == 2 && st->late_entries == 1 && st->field_ok == 6);
+            CHECK(first_ok == 1 && st->late_entries == 1 && st->field_ok == 6);
         }
 
         // ... but not with a key id nobody has
@@ -411,6 +450,28 @@ int main(void)
         send_pi(DMR_EP_ARC4, 0x11, 0x00C0FFEE);
         call(DMR_EP_ARC4, k11, 0x00C0FFEE, 60, -1);
         CHECK(st->iv_resync == 0);
+
+        // ... and with no PI header and no IV in the voice, random bits are not taken for one to join a call on
+        dmrEpStatsClear();
+        dmrEpRxReset();
+        dmrEpRxLc(lc_enc);
+        {
+            tx_t t;
+            uint8_t b[27];
+
+            dmr_ep_init(&t.ep, DMR_EP_ARC4, k11, 0x0BADF00D);
+            for (int sf = 0; sf < 300; sf++) {
+                for (unsigned seq = 1; seq <= 6; seq++) {
+                    tx_burst(&t, seq, b);
+                    if (seq == 6) {
+                        dmrEpRxField(frag);
+                    }
+                    CHECK(!dmrEpRxBurst(b, (uint8_t)seq));
+                }
+                dmr_ep_next_superframe(&t.ep);
+            }
+            CHECK(st->late_entries == 0);
+        }
         g_iv = true;
     }
 

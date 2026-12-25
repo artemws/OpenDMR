@@ -182,9 +182,9 @@ int main(void)
             uint8_t a, k;
 
             CHECK(dmr_ep_burst_f_decode(f, &a, &k) && a == alg && k == id);
-            g ^= 1u << 3;
-            g ^= 1u << 17;
-            g ^= 1u << 30;
+            // one error in each copy of the row bits: bit j of the first copies, bit j' of the second
+            g ^= 1u << (31 - ((2 * 3 * 17) % 32));
+            g ^= 1u << (31 - (((2 * 9 + 1) * 17) % 32));
             CHECK(dmr_ep_burst_f_decode(g, &a, &k) && a == alg && k == id);
         }
     }
@@ -197,9 +197,13 @@ int main(void)
         for (int f = 0; f < DMR_EP_FRAMES; f++) {
             nib[f] = (uint8_t)((d[f][48] << 3) | (d[f][47] << 2) | (d[f][46] << 1) | d[f][45]);
         }
-        CHECK(dmr_ep_iv_extract_nibbles(nib, &iv) && iv == 0x7E57AB1E);
-        nib[4] ^= 0x5; // two errors in one word
-        CHECK(dmr_ep_iv_extract_nibbles(nib, &iv) && iv == 0x7E57AB1E);
+        CHECK(dmr_ep_iv_extract_nibbles(nib, 1, &iv) && iv == 0x7E57AB1E);
+        nib[4] ^= 0x1; // one error in a word: the receiver's setting reads it
+        CHECK(dmr_ep_iv_extract_nibbles(nib, 1, &iv) && iv == 0x7E57AB1E);
+        nib[4] ^= 0x4; // two errors in a word: not with 1, with 2 or 3
+        CHECK(!dmr_ep_iv_extract_nibbles(nib, 1, &iv));
+        CHECK(dmr_ep_iv_extract_nibbles(nib, 2, &iv) && iv == 0x7E57AB1E);
+        CHECK(dmr_ep_iv_extract_nibbles(nib, 3, &iv) && iv == 0x7E57AB1E);
     }
 
     // the PI header

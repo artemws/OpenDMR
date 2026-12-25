@@ -71,8 +71,9 @@ void dmr_ep_iv_embed(uint32_t iv, uint8_t d49[DMR_EP_FRAMES][49]);
 void dmr_ep_iv_embed_frame(uint32_t iv, unsigned burst, unsigned k, uint8_t d49[49]);
 bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv);
 // The same from the 18 nibbles (frame f's d49[48] << 3 | d49[47] << 2 | d49[46] << 1 | d49[45], as received, before the
-// decryption): what a receiver keeps of a superframe instead of its 18 x 49 bits
-bool dmr_ep_iv_extract_nibbles(const uint8_t nib[DMR_EP_FRAMES], uint32_t *iv);
+// decryption): what a receiver keeps of a superframe instead of its 18 x 49 bits. max_errors (0 - 3) bits of a Golay word
+// may be wrong: the receiver uses 1 (cheap; every superframe's IV of a clean signal reads), the tests 3
+bool dmr_ep_iv_extract_nibbles(const uint8_t nib[DMR_EP_FRAMES], unsigned max_errors, uint32_t *iv);
 uint8_t dmr_ep_crc4(uint32_t iv);
 
 // Burst F's 32-bit embedded field of an encrypted over: the algorithm's low 3 bits and the key id, Hamming (15,11,3)
@@ -80,7 +81,7 @@ uint8_t dmr_ep_crc4(uint32_t iv);
 // without it (RadioFoundry, on air). The first bit on air is bit 31. HR_C7000: its 4 bytes (bit 31 first) go to TX RAM
 // 0x29..0x2C and VOICE_EMB_CTRL is 0 instead of 2, before the transmission starts
 uint32_t dmr_ep_burst_f_field(uint8_t alg, uint8_t key_id);
-// The field's algorithm (low 3 bits) and key id, up to 3 bit errors corrected; false when no field is that near
+// The field's algorithm (low 3 bits) and key id, one bit error in either copy of its rows corrected; false when none
 bool dmr_ep_burst_f_decode(uint32_t field, uint8_t *alg, uint8_t *key_id);
 
 // The PI header's 10 data bytes (its CRC-16 is the layer 2's):

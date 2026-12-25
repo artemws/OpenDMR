@@ -141,16 +141,6 @@ uint8_t dmr_ep_crc4(uint32_t iv)
     return (uint8_t)(crc ^ 0xF);
 }
 
-static unsigned popcount32(uint32_t v)
-{
-    unsigned n = 0;
-
-    for (; v; v &= v - 1) {
-        n++;
-    }
-    return n;
-}
-
 static unsigned parity(uint32_t v)
 {
     v ^= v >> 16;
@@ -189,45 +179,51 @@ static uint16_t golay_parity_air(uint16_t d)
     return p;
 }
 
-// The word nearest to (d, p) in one parity form: its distance, or 99 when two words are equally near
-static unsigned golay_nearest(uint16_t d, uint16_t p, uint16_t (*parity_of)(uint16_t), uint16_t *word)
+// Is the 24-bit word (data in the top 12 bits, parity in the low 12) a word of the radios' form or of the plain code?
+static bool golay_word_ok(uint32_t w, uint16_t *data)
 {
-    unsigned best = 99;
-    bool tie = false;
+    uint16_t d = (uint16_t)((w >> 12) & 0xFFF), p = (uint16_t)(w & 0xFFF);
 
-    for (uint32_t c = 0; c < 4096; c++) {
-        unsigned dist = popcount32(c ^ d) + popcount32((uint32_t)(parity_of((uint16_t)c) ^ p));
-
-        if (dist < best) {
-            best = dist;
-            *word = (uint16_t)c;
-            tie = false;
-        } else if (dist == best) {
-            tie = true;
-        }
+    if (golay_parity_air(d) == p || golay_parity(d) == p) {
+        *data = d;
+        return true;
     }
-    return tie ? 99 : best;
+    return false;
 }
 
-// The radios' form (minimum distance 6: 2 errors are always corrected, 3 mostly) or the plain Golay (distance 8: 3).
-// The nearer form wins, equal is no answer; the CRC-4 behind it is the last check
-static bool golay_decode(uint16_t d, uint16_t p, uint16_t *out)
+// The data of the word nearest to (d, p) with at most max_errors flipped bits (0 - 3), the fewest flips first. The radios'
+// form (minimum distance 6) corrects 2 errors for sure, the plain Golay 3. This runs in the receiver's task once a
+// superframe a word: with max_errors 0 or 1 it costs about 50 parity calculations, with 3 about 4600 (the tests only);
+// a search over all 4096 words, as there was, took tens of milliseconds there, and the voice stopped following
+static bool golay_decode(uint16_t d, uint16_t p, unsigned max_errors, uint16_t *out)
 {
-    uint16_t wa = 0, wp = 0;
-    unsigned da = golay_nearest(d, p, golay_parity_air, &wa), dp = golay_nearest(d, p, golay_parity, &wp);
+    uint32_t w = ((uint32_t)d << 12) | p;
 
-    if (da > 3 && dp > 3) {
-        return false;
-    }
-    if (da < dp || (da == dp && wa == wp)) {
-        *out = wa;
+    if (golay_word_ok(w, out)) {
         return true;
     }
-    if (dp < da) {
-        *out = wp;
-        return true;
+    for (unsigned i = 0; (max_errors >= 1) && (i < 24); i++) {
+        if (golay_word_ok(w ^ (1u << i), out)) {
+            return true;
+        }
     }
-    return false; // equally near, two different words
+    for (unsigned i = 0; (max_errors >= 2) && (i < 24); i++) {
+        for (unsigned j = i + 1; j < 24; j++) {
+            if (golay_word_ok(w ^ (1u << i) ^ (1u << j), out)) {
+                return true;
+            }
+        }
+    }
+    for (unsigned i = 0; (max_errors >= 3) && (i < 24); i++) {
+        for (unsigned j = i + 1; j < 24; j++) {
+            for (unsigned k = j + 1; k < 24; k++) {
+                if (golay_word_ok(w ^ (1u << i) ^ (1u << j) ^ (1u << k), out)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 static void put_nibble(uint8_t d49[49], unsigned v)
@@ -269,7 +265,7 @@ void dmr_ep_iv_embed(uint32_t iv, uint8_t d49[DMR_EP_FRAMES][49])
     }
 }
 
-bool dmr_ep_iv_extract_nibbles(const uint8_t nib[DMR_EP_FRAMES], uint32_t *iv)
+bool dmr_ep_iv_extract_nibbles(const uint8_t nib[DMR_EP_FRAMES], unsigned max_errors, uint32_t *iv)
 {
     uint64_t vec = 0, par = 0, fixed = 0;
 
@@ -284,7 +280,7 @@ bool dmr_ep_iv_extract_nibbles(const uint8_t nib[DMR_EP_FRAMES], uint32_t *iv)
     for (int j = 0; j < 3; j++) {
         uint16_t w;
 
-        if (!golay_decode((uint16_t)((vec >> (24 - 12 * j)) & 0xFFF), (uint16_t)((par >> (24 - 12 * j)) & 0xFFF), &w)) {
+        if (!golay_decode((uint16_t)((vec >> (24 - 12 * j)) & 0xFFF), (uint16_t)((par >> (24 - 12 * j)) & 0xFFF), max_errors, &w)) {
             return false;
         }
         fixed = (fixed << 12) | w;
@@ -303,7 +299,7 @@ bool dmr_ep_iv_extract(const uint8_t d49[DMR_EP_FRAMES][49], uint32_t *iv)
     for (int f = 0; f < DMR_EP_FRAMES; f++) {
         nib[f] = (uint8_t)get_nibble(d49[f]);
     }
-    return dmr_ep_iv_extract_nibbles(nib, iv);
+    return dmr_ep_iv_extract_nibbles(nib, 3, iv);
 }
 
 // ---- burst F's field ----
@@ -335,27 +331,35 @@ uint32_t dmr_ep_burst_f_field(uint8_t alg, uint8_t key_id)
     return field;
 }
 
-bool dmr_ep_burst_f_decode(uint32_t field, uint8_t *alg, uint8_t *key_id)
+// A 16-bit row (the Hamming (15,11,3) word and its even parity bit) -> its 11 data bits, with up to one bit corrected
+static bool field_row_decode(uint16_t row, uint16_t *info)
 {
-    unsigned best = 99, best_v = 0;
-    bool tie = false;
+    for (int flip = -1; flip < 16; flip++) {
+        uint16_t r = (flip < 0) ? row : (uint16_t)(row ^ (1u << flip));
+        uint16_t cw = (uint16_t)(r >> 1);
 
-    for (unsigned v = 0; v < 2048; v++) { // 3 bits of algorithm, 8 of key id
-        unsigned d = popcount32(dmr_ep_burst_f_field((uint8_t)(v & 7u), (uint8_t)(v >> 3)) ^ field);
-
-        if (d < best) {
-            best = d;
-            best_v = v;
-            tie = false;
-        } else if (d == best) {
-            tie = true;
+        if ((parity(cw) == (r & 1u)) && ((hamming15113(cw >> 4) & 0xFu) == (cw & 0xFu))) {
+            *info = (uint16_t)(cw >> 4);
+            return true;
         }
     }
-    if (best > 3 || tie) { // the field's code has distance 8: up to 3 errors have one answer
+    return false;
+}
+
+// Each row bit is on the air twice (burst F's field): the first copies, the second copies, one error in either is corrected
+bool dmr_ep_burst_f_decode(uint32_t field, uint8_t *alg, uint8_t *key_id)
+{
+    uint16_t row_a = 0, row_b = 0, info;
+
+    for (int j = 0; j < 16; j++) {
+        row_a = (uint16_t)((row_a << 1) | ((field >> (31 - ((2 * j * 17) % 32))) & 1u));
+        row_b = (uint16_t)((row_b << 1) | ((field >> (31 - (((2 * j + 1) * 17) % 32))) & 1u));
+    }
+    if (!field_row_decode(row_a, &info) && !field_row_decode(row_b, &info)) {
         return false;
     }
-    *alg = (uint8_t)(best_v & 7u);
-    *key_id = (uint8_t)(best_v >> 3);
+    *alg = (uint8_t)(info & 7u);
+    *key_id = (uint8_t)(info >> 3);
     return true;
 }
 

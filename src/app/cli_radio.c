@@ -39,6 +39,7 @@
 #include "aprs_dmr.h"
 #include "sms.h"
 #include "dmr_ep_glue.h"
+#include "dmr_soft.h"
 #include "dmr.h"
 #include "ysf_radio.h"
 #include "systime.h"
@@ -143,6 +144,10 @@ static void state_ep(cli_out_t *out)
     cli_put(out, "ep_iv", "ok=%lu bad=%lu match=%lu resync=%lu", (unsigned long)s->iv_ok, (unsigned long)s->iv_bad,
             (unsigned long)s->iv_match, (unsigned long)s->iv_resync);
     cli_put(out, "ep_late_entries", "%lu", (unsigned long)s->late_entries);
+    cli_put(out, "ep_ready_calls", "%lu", (unsigned long)s->ready_calls);
+    cli_put(out, "ep_keys_read", "ok=%lu failed=%lu", (unsigned long)s->keys_read_ok, (unsigned long)s->keys_read_failed);
+    cli_put(out, "ep_tx", "encrypted=%lu clear_no_slot=%lu clear_no_key=%lu last_slot=%d", (unsigned long)s->tx_encrypted,
+            (unsigned long)s->tx_clear_no_slot, (unsigned long)s->tx_clear_no_key, (int)s->tx_last_slot);
     {
         char hex[21];
         for (int i = 0; i < 10; i++) {
@@ -152,6 +157,14 @@ static void state_ep(cli_out_t *out)
     }
     cli_put(out, "ep_bursts_decrypted", "%lu", (unsigned long)s->bursts_decrypted);
     cli_put(out, "ep_bursts_muted", "%lu", (unsigned long)s->bursts_muted);
+    // the software receiver's own counters: audio halves it missed, the longest it was busy and the longest a voice frame took
+    // to decode (us), bursts, syncs, voice lost / found again, EMBs read / not read, calls
+    cli_put(out, "ep_soft", "halves=%lu missed=%lu busy_us_max=%lu dec_us_max=%lu bursts=%lu syncs=%lu lost=%lu relocks=%lu "
+            "emb_ok=%lu emb_bad=%lu calls=%lu", (unsigned long)dmr_soft_stats.halves, (unsigned long)dmr_soft_stats.missed_halves,
+            (unsigned long)dmr_soft_stats.busy_us_max, (unsigned long)dmr_soft_stats.dec_us_max,
+            (unsigned long)dmr_soft_stats.bursts, (unsigned long)dmr_soft_stats.syncs, (unsigned long)dmr_soft_stats.lost,
+            (unsigned long)dmr_soft_stats.relocks, (unsigned long)dmr_soft_stats.emb_ok, (unsigned long)dmr_soft_stats.emb_bad,
+            (unsigned long)dmr_soft_stats.calls);
     for (int t = 0; t < 16; t++) {
         if (s->data_ok[t] || s->data_bad[t]) {
             char name[24];

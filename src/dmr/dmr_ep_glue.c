@@ -19,7 +19,8 @@ typedef struct {
 } ep_key_t;
 
 static ep_key_t keys[DMR_EP_KEY_SLOTS];
-static bool keys_loaded;     // the codeplug's block was read (or tried)
+static volatile bool keys_loaded; // the codeplug's block was read, or could not be three times in a row
+static uint8_t keys_failed;       // reads that failed so far
 static bool keys_configured; // and there was one
 
 static volatile bool rx_encrypted;   // the call is encrypted (the LC or a PI header said so)
@@ -35,54 +36,62 @@ static uint8_t rx_key[DMR_EP_KEY_BYTES]; // the key in use (the voice's IV can s
 // The IV is in the voice: the last 4 bits of each of a superframe's 18 frames, as received (before the decryption)
 static uint8_t rx_nib[DMR_EP_FRAMES];
 static uint32_t rx_nib_seen;             // bit f: frame f's nibble is in
-static bool rx_iv_prev_valid;            // the superframe before had its IV read ...
-static uint32_t rx_iv_prev;              // ... and it was this
 static bool rx_field_valid;              // burst F's field of this call (the algorithm and key id) read
 static uint8_t rx_field_alg, rx_field_key_id;
 
 static dmr_ep_stats_t stats;
 
+// The table is filled aside and copied in whole: a task reading the keys while another loads them never sees it half done
 bool dmrEpKeysFromBlock(const uint8_t *block, uint32_t length)
 {
-    memset(keys, 0, sizeof(keys));
-    keys_configured = false;
-    if (length != DMR_EP_KEYS_BLOCK_LENGTH || block[0] != 1) {
-        return false;
-    }
-    keys_configured = true;
-    for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
-        const uint8_t *r = block + 4 + (16 * i);
+    ep_key_t tmp[DMR_EP_KEY_SLOTS];
+    bool ok = (length == DMR_EP_KEYS_BLOCK_LENGTH) && (block[0] == 1);
 
-        if (r[0] != DMR_EP_ARC4 && r[0] != DMR_EP_ARC4_HYTERA) {
-            continue;
+    memset(tmp, 0, sizeof(tmp));
+    if (ok) {
+        for (unsigned i = 0; i < DMR_EP_KEY_SLOTS; i++) {
+            const uint8_t *r = block + 4 + (16 * i);
+
+            if (r[0] != DMR_EP_ARC4 && r[0] != DMR_EP_ARC4_HYTERA) {
+                continue;
+            }
+            tmp[i].used = true;
+            tmp[i].alg = r[0];
+            tmp[i].key_id = r[1];
+            memcpy(tmp[i].key, r + 2, DMR_EP_KEY_BYTES);
         }
-        keys[i].used = true;
-        keys[i].alg = r[0];
-        keys[i].key_id = r[1];
-        memcpy(keys[i].key, r + 2, DMR_EP_KEY_BYTES);
     }
-    return true;
+    memcpy(keys, tmp, sizeof(keys));
+    keys_configured = ok;
+    return ok;
 }
 
+// A block that is there and no good clears the keys; one that cannot be read (absent, or the flash busy with another task:
+// the two look the same) leaves them as they are, so that a read that failed once does not take the keys away
 bool dmrEpKeysLoad(void)
 {
     uint8_t block[DMR_EP_KEYS_BLOCK_LENGTH];
 
-    keys_loaded = true;
-    rx_ready = false;
     if (!custom_data_read(CUSTOM_DATA_TYPE_DMR_KEYS, block, sizeof(block))) {
-        memset(keys, 0, sizeof(keys));
-        keys_configured = false;
+        stats.keys_read_failed++;
         return false;
     }
+    stats.keys_read_ok++;
+    rx_ready = false;
     return dmrEpKeysFromBlock(block, sizeof(block));
 }
 
-// The block is read where the keys are first used, in the task that decrypts (the flash read, once)
+// The block is read where the keys are first used (the transmitter, the receiver, the cable), until it has been read; a
+// radio whose codeplug has none (or whose flash could not be read three times in a row) stops trying
 static void ensure_loaded(void)
 {
-    if (!keys_loaded) {
-        (void)dmrEpKeysLoad();
+    if (keys_loaded) {
+        return;
+    }
+    if (dmrEpKeysLoad()) {
+        keys_loaded = true;
+    } else if (++keys_failed >= 3) {
+        keys_loaded = true;
     }
 }
 
@@ -141,7 +150,6 @@ void dmrEpKeyClearAll(void)
 void dmrEpRxReset(void)
 {
     rx_nib_seen = 0;
-    rx_iv_prev_valid = false;
     rx_field_valid = false;
     rx_encrypted = false;
     rx_pi_pending = false;
@@ -234,8 +242,12 @@ void dmrEpRxField(const uint8_t frag[4])
 
 // After burst F: this superframe's IV is the next one's MI. It confirms ours, sets it again when two in a row say it has
 // strayed (a burst F lost with the next A, a PI header that gave an old MI), and lets a call whose PI header was missed
-// in (a late entry: the key by burst F's field, the MI from two IVs that follow each other: a random IV passes the CRC
-// of 4 bits one time in 16 and the Golay words some of the time, so one alone is not believed)
+// in (a late entry: the key by burst F's field, the MI from the IV; it is read with at most one wrong bit in a Golay word,
+// which random bits do for one superframe in 10 million, with the CRC of 4 bits on top)
+// Golay(24,12) at distance 8, read here with at most 1 bit wrong a word, plus a 4-bit CRC: a superframe of unrelated
+// bits reads as a valid IV by chance about once in 70 million, so one clean read is trusted outright, with nothing
+// (a running cipher resynced at once, not after two in a row: with any packet loss at all two whole clean superframes
+// in a row are rare, and the old rule left a desynced cipher stuck quacking instead of recovering)
 static void superframe_end(void)
 {
     uint32_t iv;
@@ -245,41 +257,35 @@ static void superframe_end(void)
     if (!full) {
         return;
     }
-    if (!dmr_ep_iv_extract_nibbles(rx_nib, &iv)) {
+    if (!dmr_ep_iv_extract_nibbles(rx_nib, 1, &iv)) {
         stats.iv_bad++;
-        rx_iv_prev_valid = false;
         return;
     }
     stats.iv_ok++;
-    {
-        bool consecutive = rx_iv_prev_valid && (iv == dmr_ep_mi_next_arc4(rx_iv_prev));
+    if (rx_ready && rx_alg == DMR_EP_ARC4) {
+        if (iv == (uint32_t)rx_ep.mi) {
+            stats.iv_match++;
+        } else {
+            dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
+            stats.iv_resync++;
+        }
+    } else if (!rx_ready && rx_field_valid && rx_field_alg == 1u) {
+        const ep_key_t *k = find_key(DMR_EP_ARC4, rx_field_key_id);
 
-        if (rx_ready && rx_alg == DMR_EP_ARC4) {
-            if (iv == (uint32_t)rx_ep.mi) {
-                stats.iv_match++;
-            } else if (consecutive) {
-                dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
-                stats.iv_resync++;
-            }
-        } else if (!rx_ready && consecutive && rx_field_valid && rx_field_alg == 1u) {
-            const ep_key_t *k = find_key(DMR_EP_ARC4, rx_field_key_id);
-
-            if (k != NULL) {
-                memcpy(rx_key, k->key, DMR_EP_KEY_BYTES);
-                dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
-                rx_alg = DMR_EP_ARC4;
-                rx_key_id = rx_field_key_id;
-                rx_first_mi = iv;
-                rx_last_seq = 6; // at the end of a superframe: the next burst is A
-                rx_ready = true;
-                stats.late_entries++;
-            } else {
-                stats.pi_no_key++;
-            }
+        if (k != NULL) {
+            memcpy(rx_key, k->key, DMR_EP_KEY_BYTES);
+            dmr_ep_init(&rx_ep, DMR_EP_ARC4, rx_key, iv);
+            rx_alg = DMR_EP_ARC4;
+            rx_key_id = rx_field_key_id;
+            rx_first_mi = iv;
+            rx_last_seq = 6; // at the end of a superframe: the next burst is A
+            rx_ready = true;
+            stats.ready_calls++;
+            stats.late_entries++;
+        } else {
+            stats.pi_no_key++;
         }
     }
-    rx_iv_prev = iv;
-    rx_iv_prev_valid = true;
 }
 
 // Frame i of burst seq: its nibble kept, and decrypted when `ep` is given
@@ -323,6 +329,7 @@ bool dmrEpRxBurst(uint8_t burst[27], uint8_t seq)
                 rx_first_mi = p.mi;
                 rx_last_seq = 0;
                 rx_ready = true;
+                stats.ready_calls++;
             } else {
                 stats.pi_no_key++;
             }
@@ -377,6 +384,18 @@ const volatile dmr_ep_stats_t *dmrEpStats(void)
 void dmrEpStatsClear(void)
 {
     memset((void *)&stats, 0, sizeof(stats));
+}
+
+void dmrEpNoteTx(int slot, bool encrypted)
+{
+    if (encrypted) {
+        stats.tx_encrypted++;
+    } else if (slot < 0) {
+        stats.tx_clear_no_slot++;
+    } else {
+        stats.tx_clear_no_key++;
+    }
+    stats.tx_last_slot = (int8_t)slot;
 }
 
 void dmrEpNoteRx(bool is_data, uint8_t data_type, bool crc_ok, bool emb_pi)
