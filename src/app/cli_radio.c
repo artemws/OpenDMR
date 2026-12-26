@@ -136,6 +136,9 @@ static void state_sstv(cli_out_t *out)
         cli_put(out, (i == SSTV_SLOT_RX) ? "sstv_slot_rx" : "sstv_slot_tx", "%d %d %u/%u %u", ok ? 1 : 0,
                 ok ? (int)slot.mode : -1, ok ? (unsigned)slot.written : 0u, ok ? (unsigned)slot.frames : 0u,
                 ok ? (unsigned)slot.end : 0xFFu);
+    }
+}
+
 // "ep": DMR Enhanced Privacy receiver diagnostics (docs/dmr-ep.md)
 static void state_ep(cli_out_t *out)
 {
